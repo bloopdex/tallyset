@@ -225,7 +225,11 @@ pub fn tls_config(cert: &std::path::Path, key: &std::path::Path) -> Result<Arc<r
 /// Accept connections until shutdown, with or without TLS. Each request's headers must arrive within
 /// 30 s, which also closes keep-alive connections idle that long; a long poll is unaffected, since its
 /// headers arrived at once.
-async fn serve_connections(listener: tokio::net::TcpListener, app: Router, tls: Option<Arc<rustls::ServerConfig>>) -> Result<(), String> {
+pub async fn serve_connections(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    tls: Option<Arc<rustls::ServerConfig>>,
+) -> Result<(), String> {
     use hyper_util::rt::{TokioIo, TokioTimer};
     use hyper_util::service::TowerToHyperService;
     use tower::ServiceExt;

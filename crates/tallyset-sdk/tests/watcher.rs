@@ -26,7 +26,7 @@ impl Server {
         let state = AppState::new(db, Settings { rollout_tick: Duration::from_millis(50), ..Settings::default() });
         rt.spawn(tallyset_server::rollout::clock(state.clone()));
         let app = tallyset_server::router(state, None);
-        rt.spawn(async move { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap() });
+        rt.spawn(async move { tallyset_server::serve_connections(listener, app, None).await.unwrap() });
         let s = Server { base, admin, rt: Some(rt), _dir: dir };
         s.call("POST", "/api/v1/projects", json!({"slug": "p"}));
         s.call("POST", "/api/v1/projects/p/apps", json!({"slug": "web"}));
@@ -79,7 +79,7 @@ impl Server {
         let addr: SocketAddr = self.base.trim_start_matches("http://").parse().unwrap();
         let listener = rt.block_on(tokio::net::TcpListener::bind(addr)).unwrap();
         let app = tallyset_server::router(AppState::new(db, Settings::default()), None);
-        rt.spawn(async move { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap() });
+        rt.spawn(async move { tallyset_server::serve_connections(listener, app, None).await.unwrap() });
         self.rt = Some(rt);
     }
 }

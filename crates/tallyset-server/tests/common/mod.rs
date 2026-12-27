@@ -3,7 +3,6 @@
 #![allow(dead_code)]
 
 use serde_json::{Value, json};
-use std::net::SocketAddr;
 use std::time::Duration;
 use tallyset_server::{AppState, Db, Settings, admin};
 
@@ -54,7 +53,7 @@ impl Server {
         rt.spawn(tallyset_server::rollout::clock(state.clone()));
         let app = tallyset_server::router(state, None);
         rt.spawn(async move {
-            axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+            tallyset_server::serve_connections(listener, app, None).await.unwrap();
         });
         Server { base: format!("http://{addr}"), admin, dir, _rt: rt }
     }
