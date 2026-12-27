@@ -16,8 +16,10 @@ Tallyset was called ConfigHub during research; the Phase 0 documents keep that n
 | Accessibility | [accessibility.md](accessibility.md) |
 | Benchmarks | [benchmarks.md](benchmarks.md) |
 | Releasing | [release.md](release.md) |
+| Maintenance policy and checklist | [maintenance.md](maintenance.md) |
 | Decisions | [adr/](adr/) 001–009 |
 | Roadmap | [roadmap.md](roadmap.md) |
 | Baseline at the start of implementation | [project/baseline.md](project/baseline.md) |
 | Improvement log | [project/improvement-log.md](project/improvement-log.md) |
+| Post-release audit of 4.0.0 | [project/post-release-audit-4.0.0.md](project/post-release-audit-4.0.0.md) |
 | Phase 0 (historical, as "ConfigHub") | [research/phase-0-research.md](research/phase-0-research.md), [product.md](product.md), [architecture-proposal.md](architecture-proposal.md) |

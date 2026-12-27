@@ -7,7 +7,10 @@ the service runs. Everything else (database URL, keys, ports) stays in the envir
 
 **Status:** this ran in the service's own Jest suite against a real `tallyset` server: delivery,
 a live change, a refused invalid document, and a refused incompatible one. It has not run in
-production.
+production. After 4.0.0 the same four tests were run again against the released 4.0.0 server, with
+the SDK they were written for (2.0.0) and with SDK 4.0.0, unchanged: all pass. SDK features
+exercised: `Watcher` start, stop and status, the cache directory, applying and confirming, and
+refusals at publish. Not exercised here: secret references, health checks after apply, rollouts.
 
 ## Schema
 

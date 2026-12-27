@@ -4,6 +4,34 @@ After each milestone the work is reviewed: by a fresh reviewer who did not write
 the measurements, and against the mandate. Each finding is fixed before the release or deferred
 with a reason. Newest first.
 
+## v4.0.1: Post-release review (2026-12-27)
+
+**How it was reviewed**
+- A second independent security review, of the released 4.0.0 code, by a reviewer who had not
+  written it: authentication, token revocation, recovery, proxies, rate limits, instance limits,
+  redaction, backup and restore, audit export, SQL, connections, workflows, the image, and
+  dependencies (`cargo audit`: 0 advisories in 299 crates; `npm audit --omit=dev`: 0 in the
+  dashboard and the SDK).
+- New tests of the real connection loop, which until then had been checked only by reading
+  hyper's source.
+- Each published 4.0.0 archive run on its own platform from the public download.
+- The dogfooding integration test re-run against the released 4.0.0 server, with the SDK it was
+  written for (2.0.0) and with SDK 4.0.0: 4 of 4 tests pass with each.
+
+| # | Finding | Source | Outcome |
+|---|---|---|---|
+| 1 | A request body sent one byte at a time held a connection for ever; only headers had a limit. | Connection tests | **Fixed.** A request, body included, has 90 s (`408`). Test: `a_body_dripped_slowly_is_cut_off`. |
+| 2 | An IPv6 client could pick a new address per request and escape the request and login limits. Medium. | Review | **Fixed.** Limits count an IPv6 /64 as one client. Test: `an_ipv6_client_is_its_64`. |
+| 3 | `--max-instances` bounds live instances only: a stolen consumer token can keep inventing instances that go stale, at the request-rate limit, and each registration adds an audit row. `docs/security.md` said it "cannot flood the database". Medium. | Review | **Documented**, not changed: the rows are visible (`consumer.registered`), the response is revoking the token, and capping stale instances would refuse fleets whose instance names change on every deploy. |
+| 4 | Consumer tokens are not revoked with the API token or the user that minted them. Low to medium. | Review | **Documented**, not changed: they are an environment's credentials, and revoking them would cut running instances off. `docs/security.md` says how to find and revoke them after a compromise. |
+| 5 | `--trusted-proxy` did not match an IPv4-mapped peer (dual-stack listener). Low. | Review | **Fixed.** Addresses are compared in canonical form. Test: `only_a_trusted_proxy_names_the_client`. |
+| 6 | A backup was readable by other local users between `VACUUM INTO` and `chmod`. Low. | Review | **Fixed.** Created 0600 before writing. Test: `backup_refuses_to_overwrite` checks the mode on Unix. |
+| 7 | No limit on the number of open connections. Low. | Review | **Documented.** Every connection is limited in time; the number is left to the reverse proxy and the file-descriptor limit, since a fleet's long polls legitimately need one connection per instance ([operations](../operations.md#behind-a-reverse-proxy)). |
+| 8 | Release archives had checksums but no provenance. Low. | Review | **Fixed** for 4.0.1 on: signed build provenance for archives, SDK tarball and image. |
+| 9 | The CLI's plain-HTTP warning treated `http://127.0.0.1@host` as loopback. Informational. | Review | **Fixed.** The host is parsed. Test: `only_a_loopback_host_counts_as_loopback`. |
+| 10 | A restore checks integrity, not authenticity. Informational. | Review | **Documented** in `docs/security.md`. |
+| 11 | Public documents named private projects. | Privacy review | **Fixed** in the current documents; still present in the history before 4.0.1 ([post-release audit](post-release-audit-4.0.0.md)). |
+
 ## v4.0.0: Hardening (2026-12-27)
 
 **How it was reviewed**

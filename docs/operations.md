@@ -10,6 +10,10 @@ sha256sum -c SHA256SUMS --ignore-missing      # Linux; on macOS: shasum -a 256 -
 tar xzf tallyset-<version>-<target>.tar.gz    # Windows: unzip the .zip
 ```
 
+From 4.0.1, check where an archive was built as well: `gh attestation verify <archive> -R bloopdex/tallyset`.
+The macOS binary is not notarized; if it was downloaded with a browser, clear the quarantine flag
+first: `xattr -d com.apple.quarantine tallyset`.
+
 Each archive holds the `tallyset` binary and the dashboard (`web/`). To build from source:
 `cargo build --release -p tallyset-cli` and `cd web && npm ci && npm run build`.
 
@@ -80,6 +84,11 @@ proxy set `X-Forwarded-For` (`proxy_set_header X-Forwarded-For $remote_addr;`). 
 the login limits and the logs then see each client. Without it they see the proxy for everyone:
 ten wrong passwords for `admin` from anywhere would lock every administrator out of the dashboard
 for five minutes. Only the last address in the header is believed, the one the proxy added.
+
+Tallyset closes connections that send nothing for 30 s and answers `408` to a request not done in
+90 s, but it does not cap how many connections are open. Exposed to the internet, let the proxy cap
+them too (nginx: `limit_conn`, `client_body_timeout`, `send_timeout`), and raise the file-descriptor
+limit (`LimitNOFILE` in systemd) above the number of instances that long-poll at once.
 
 ## Logs, health, metrics
 

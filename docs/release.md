@@ -18,9 +18,16 @@ The release workflow (`.github/workflows/release.yml`) then:
 - builds the dashboard once and the binary for Linux x86-64, Windows x86-64 and macOS arm64, and
   checks that each binary reports the release version;
 - packages each with the dashboard, license, readme and changelog, and writes `SHA256SUMS`;
-- creates the GitHub release with the changelog section as notes.
+- records signed build provenance for every file it publishes, and creates the GitHub release with
+  the changelog section as notes;
+- builds, tests and pushes the container image, with its own provenance.
 
-After it finishes, download an archive, check it against `SHA256SUMS`, and run `tallyset --version`.
+After it finishes, run **Actions → verify-release → Run workflow** with the version: on Linux,
+macOS and Windows it downloads the published archive, checks its checksum, contents, permissions
+and version, and starts, uses, stops and restarts it (`scripts/release-smoke.sh`, which also runs
+locally). Then check provenance: `gh attestation verify <archive> -R bloopdex/tallyset`, and
+`gh attestation verify oci://ghcr.io/bloopdex/tallyset:X.Y.Z -R bloopdex/tallyset`. The
+[maintenance policy](maintenance.md) says when a patch release is due.
 
 A release can be rehearsed with **Actions → Release → Run workflow**: everything except creating
 the release runs, and the archives are kept as workflow artifacts.

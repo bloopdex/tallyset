@@ -54,15 +54,22 @@ failed to adopt it, and why.*
   (`ghcr.io/bloopdex/tallyset`). Every page of the dashboard is checked against WCAG 2.1 AA.
 
 Out of scope, on purpose: feature flags and experiments, secret storage, building configuration
-from code (that is ConfigLang's job; Tallyset takes the JSON Schema it produces), and service
+from code (that is a build-time tool's job; Tallyset takes the JSON Schema it produces), and service
 discovery.
+
+## Install
+
+Download the archive for Linux x86-64, Windows x86-64 or macOS arm64 from
+[Releases](https://github.com/bloopdex/tallyset/releases) and check it against `SHA256SUMS`, or run
+the container image `ghcr.io/bloopdex/tallyset`. Details, including provenance checks:
+[docs/operations.md](docs/operations.md#install).
 
 ## Quick start
 
 ```sh
 # 1. Create an administrator and start the server (plain HTTP is allowed on loopback only).
 TALLYSET_PASSWORD='choose a long password' tallyset admin bootstrap --data ./data
-tallyset serve --data ./data --web ./web/dist          # https://… with --tls-cert/--tls-key
+tallyset serve --data ./data --web ./web               # the archive's web/ (web/dist from source); TLS: --tls-cert/--tls-key
 
 # 2. Sign in and set up an application.
 export TALLYSET_SERVER=http://127.0.0.1:8470
@@ -97,7 +104,7 @@ security, testing, decisions (ADRs) and the roadmap.
 
 ## Status
 
-Current release: 4.0.0. Maintenance: security fixes and compatible improvements, under the [stability policy](docs/api/stability.md). See [CHANGELOG.md](CHANGELOG.md) and
+Current release: 4.0.1. Maintenance: security and defect fixes under the [maintenance policy](docs/maintenance.md) and the [stability policy](docs/api/stability.md). See [CHANGELOG.md](CHANGELOG.md) and
 the [roadmap](docs/roadmap.md).
 
 ## License
