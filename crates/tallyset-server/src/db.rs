@@ -133,16 +133,19 @@ impl Db {
 
     /// A consistent copy of the database (SQLite `VACUUM INTO`), checked after writing.
     pub fn backup_to(&self, dest: &Path) -> Result<Summary, DbError> {
-        if dest.exists() {
-            return Err(DbError(format!("{} already exists; refusing to overwrite it", dest.display())));
-        }
-        self.with(|c| c.execute("VACUUM INTO ?1", [dest.to_string_lossy()]))?;
-        // It holds password and token hashes: readable by the owner only, whatever the umask.
+        // It holds password and token hashes: created readable by the owner only, whatever the umask,
+        // before any byte is written. SQLite's VACUUM INTO accepts an existing empty file.
+        let mut file = std::fs::OpenOptions::new();
+        file.write(true).create_new(true);
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| DbError(format!("cannot restrict {}: {e}", dest.display())))?;
+        std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+        file.open(dest).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => DbError(format!("{} already exists; refusing to overwrite it", dest.display())),
+            _ => DbError(format!("cannot create {}: {e}", dest.display())),
+        })?;
+        if let Err(e) = self.with(|c| c.execute("VACUUM INTO ?1", [dest.to_string_lossy()])) {
+            let _ = std::fs::remove_file(dest);
+            return Err(e.into());
         }
         verify(dest)
     }
@@ -322,7 +325,14 @@ mod tests {
         let db = Db::open(dir.path()).unwrap();
         let dest = dir.path().join("copy.db");
         db.backup_to(&dest).unwrap();
-        assert!(db.backup_to(&dest).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let err = db.backup_to(&dest).err().unwrap();
+        assert!(err.0.contains("already exists"), "{}", err.0);
+        assert!(verify(&dest).is_ok(), "the refused second backup left the first intact");
         Db::open(&dir.path().join("restored")).unwrap();
     }
 

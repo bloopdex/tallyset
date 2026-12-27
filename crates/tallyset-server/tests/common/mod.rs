@@ -42,6 +42,12 @@ impl Server {
     }
 
     pub fn start_with_workers(settings: Settings, workers: usize) -> Server {
+        Self::start_full(settings, workers, Duration::from_secs(30), None)
+    }
+
+    /// A server with the given header timeout and, if given, TLS (handshake timeout = header timeout).
+    pub fn start_full(settings: Settings, workers: usize, header: Duration, tls: Option<std::sync::Arc<rustls::ServerConfig>>) -> Server {
+        let scheme = if tls.is_some() { "https" } else { "http" };
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path()).unwrap();
         admin::bootstrap(&db, "admin", PASSWORD).unwrap();
@@ -53,9 +59,9 @@ impl Server {
         rt.spawn(tallyset_server::rollout::clock(state.clone()));
         let app = tallyset_server::router(state, None);
         rt.spawn(async move {
-            tallyset_server::serve_connections(listener, app, None).await.unwrap();
+            tallyset_server::serve_with_timeouts(listener, app, tls, header, header).await.unwrap();
         });
-        Server { base: format!("http://{addr}"), admin, dir, _rt: rt }
+        Server { base: format!("{scheme}://{addr}"), admin, dir, _rt: rt }
     }
 
     pub fn req(&self, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> Resp {

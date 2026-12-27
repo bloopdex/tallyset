@@ -12,7 +12,8 @@ info:
       (`Authorization: Bearer tsc_…`), scoped to one application in one environment.
 
     Errors have the shape `{"error": {"code", "message", "details"?}}`. Codes used: `bad_request`,
-    `unauthorized`, `forbidden`, `not_found`, `invalid` (422), `rate_limited` (429), `internal`, and
+    `unauthorized`, `forbidden`, `not_found`, `request_timeout` (408: a request, its body included,
+    was not answered within 90 s), `invalid` (422), `rate_limited` (429), `internal`, and
     for 409: `exists`, `unchanged`, `head_moved`, `no_schema`, `not_registered`, `hash_mismatch`,
     `integrity`, `self_lockout`.
 

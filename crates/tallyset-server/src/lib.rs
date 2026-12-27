@@ -46,6 +46,9 @@ pub struct Settings {
     pub trusted_proxies: Vec<std::net::IpAddr>,
     /// Live (not stale) instances one environment of one application may have; more are refused.
     pub max_instances: u32,
+    /// A request (its body included) must be answered within this; it stops clients that drip a body.
+    /// Longer than the longest long poll.
+    pub request_deadline: Duration,
 }
 
 impl Default for Settings {
@@ -56,6 +59,7 @@ impl Default for Settings {
             rollout_tick: Duration::from_secs(1),
             trusted_proxies: Vec::new(),
             max_instances: 10_000,
+            request_deadline: Duration::from_secs(90),
         }
     }
 }
@@ -117,14 +121,17 @@ async fn access(State(state): State<AppState>, mut req: Request, next: Next) -> 
     state.metrics.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(ip) = addr
         && limit > 0
-        && !state.limiter.allow(&format!("ip:{ip}"), limit, Duration::from_secs(60))
+        && !state.limiter.allow(&format!("ip:{}", limits::client_key(ip)), limit, Duration::from_secs(60))
     {
         state.metrics.rate_limited.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return error::ApiError::too_many().into_response();
     }
     let (method, path) = (req.method().clone(), req.uri().path().to_owned());
     let started = Instant::now();
-    let res = next.run(req).await;
+    let Ok(res) = tokio::time::timeout(state.settings.request_deadline, next.run(req)).await else {
+        return error::ApiError::new(axum::http::StatusCode::REQUEST_TIMEOUT, "request_timeout", "the request took too long")
+            .into_response();
+    };
     tracing::info!(
         method = %method,
         path = %path,
@@ -230,6 +237,18 @@ pub async fn serve_connections(
     app: Router,
     tls: Option<Arc<rustls::ServerConfig>>,
 ) -> Result<(), String> {
+    serve_with_timeouts(listener, app, tls, Duration::from_secs(30), Duration::from_secs(10)).await
+}
+
+/// [`serve_connections`] with other header and TLS handshake limits, so tests need not wait 30 s.
+#[doc(hidden)]
+pub async fn serve_with_timeouts(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    header: Duration,
+    handshake: Duration,
+) -> Result<(), String> {
     use hyper_util::rt::{TokioIo, TokioTimer};
     use hyper_util::service::TowerToHyperService;
     use tower::ServiceExt;
@@ -252,14 +271,13 @@ pub async fn serve_connections(
                 r
             }));
             let mut http = hyper::server::conn::http1::Builder::new();
-            http.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(30));
+            http.timer(TokioTimer::new()).header_read_timeout(header);
             match acceptor {
                 None => {
                     let _ = http.serve_connection(TokioIo::new(tcp), svc).await;
                 }
                 Some(acceptor) => {
-                    // A handshake that stalls is dropped after 10 s.
-                    let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else {
+                    let Ok(Ok(tls)) = tokio::time::timeout(handshake, acceptor.accept(tcp)).await else {
                         return;
                     };
                     let _ = http.serve_connection(TokioIo::new(tls), svc).await;
@@ -272,11 +290,13 @@ pub async fn serve_connections(
 /// The client a trusted proxy forwarded for: the last X-Forwarded-For entry, the one that proxy added.
 /// Earlier entries come from the client and are not believed.
 fn forwarded_client(trusted: &[std::net::IpAddr], peer: std::net::IpAddr, headers: &axum::http::HeaderMap) -> Option<std::net::IpAddr> {
-    if !trusted.contains(&peer) {
+    let peer = peer.to_canonical();
+    // A dual-stack listener sees an IPv4 proxy as ::ffff:a.b.c.d.
+    if !trusted.iter().any(|t| t.to_canonical() == peer) {
         return None;
     }
     let last = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).next_back()?;
-    last.trim().parse().ok()
+    last.trim().parse::<std::net::IpAddr>().ok().map(|ip| ip.to_canonical())
 }
 
 #[cfg(test)]
@@ -291,6 +311,8 @@ mod tests {
         assert_eq!(forwarded_client(&[proxy], proxy, &h), Some("203.0.113.7".parse().unwrap()));
         assert_eq!(forwarded_client(&[], proxy, &h), None);
         assert_eq!(forwarded_client(&[proxy], "10.0.0.3".parse().unwrap(), &h), None);
+        // A dual-stack listener sees the proxy as IPv4-mapped.
+        assert_eq!(forwarded_client(&[proxy], "::ffff:10.0.0.2".parse().unwrap(), &h), Some("203.0.113.7".parse().unwrap()));
         h.append("x-forwarded-for", "2001:db8::1".parse().unwrap());
         assert_eq!(forwarded_client(&[proxy], proxy, &h), Some("2001:db8::1".parse().unwrap()));
         h.insert("x-forwarded-for", "garbage".parse().unwrap());

@@ -1211,8 +1211,11 @@ impl Client {
 }
 
 fn is_loopback_url(url: &str) -> bool {
-    let rest = url.trim_start_matches("http://");
-    rest.starts_with("[::1]") || matches!(rest.split(['/', ':']).next(), Some(h) if h == "localhost" || h.starts_with("127."))
+    // Parsed, so `http://127.0.0.1@evil.example` and `http://127.evil.example` are not loopback.
+    let Some(host) = url.parse::<ureq::http::Uri>().ok().and_then(|u| u.host().map(str::to_owned)) else {
+        return false;
+    };
+    host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 // ---------- files ----------
@@ -1384,4 +1387,17 @@ fn changes(v: &Value) -> String {
         })
         .collect();
     if lines.is_empty() { "(no differences)".into() } else { lines.join("\n") }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_a_loopback_host_counts_as_loopback() {
+        for u in ["http://localhost:8470", "http://127.0.0.1:8470/x", "http://[::1]:8470"] {
+            assert!(super::is_loopback_url(u), "{u}");
+        }
+        for u in ["http://127.0.0.1@evil.example", "http://127.evil.example", "http://tallyset.internal:8470"] {
+            assert!(!super::is_loopback_url(u), "{u}");
+        }
+    }
 }

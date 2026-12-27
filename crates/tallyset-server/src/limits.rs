@@ -1,8 +1,21 @@
 //! Fixed-window rate limiting, in memory.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// The rate-limit key for a client address. An IPv6 client is its /64: one host is usually given a whole
+/// /64, so counting single addresses would let it pick a new one per request.
+pub fn client_key(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        v4 => v4.to_string(),
+    }
+}
 
 #[derive(Default)]
 pub struct Limiter {
@@ -41,5 +54,14 @@ mod tests {
         assert!(l.allow("other", 3, w));
         std::thread::sleep(Duration::from_millis(60));
         assert!(l.allow("k", 3, w));
+    }
+
+    #[test]
+    fn an_ipv6_client_is_its_64() {
+        let key = |s: &str| client_key(s.parse().unwrap());
+        assert_eq!(key("2001:db8:1:2::1"), key("2001:db8:1:2:ffff::9"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        assert_eq!(key("::ffff:203.0.113.7"), "203.0.113.7");
+        assert_eq!(key("203.0.113.7"), "203.0.113.7");
     }
 }

@@ -254,7 +254,7 @@ fn session_cookie(value: &str, max_age: i64) -> HeaderValue {
 async fn login(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(b): Json<LoginBody>) -> ApiResult<Response> {
     let wrong = || ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "wrong username or password");
     // Per address, and per address and user: guessing one password or spraying many users.
-    let ip = addr.ip();
+    let ip = crate::limits::client_key(addr.ip());
     if !st.limiter.allow(&format!("login:{ip}"), 100, Duration::from_secs(300))
         || !st.limiter.allow(&format!("login:{ip}:{}", b.username.chars().take(64).collect::<String>()), 10, Duration::from_secs(300))
     {
