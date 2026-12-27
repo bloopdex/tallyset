@@ -157,3 +157,29 @@ export function confirmedShare(a: Adoption): number {
 export function problems(a: Adoption): number {
   return a.states.rejected + a.states.failed + a.stale;
 }
+
+export type RolloutState = "pending_approval" | "scheduled" | "running" | "paused" | "completed" | "aborted" | "rolled_back";
+
+export interface Rollout {
+  id: number;
+  state: RolloutState;
+  message: string;
+  version: { id: number; seq: number };
+  baseline: { id: number; seq: number };
+  restored_seq: number | null;
+  step: number;
+  percent: number;
+  steps: number[];
+  policy: { hold_seconds: number; max_failure_ratio: number; min_confirmed: number; on_failure: "pause" | "rollback" };
+  selector: Record<string, string>;
+  start_at: string | null;
+  created_by: string;
+  approved_by: string | null;
+  created_at: string;
+  ended_at: string | null;
+  // For an ended rollout, as it stood when it ended.
+  health: { targeted: number; confirmed: number; failed: number; eligible: number; active: number } | null;
+  next: { decision: string; hold_remaining_seconds: number } | null;
+  consumer_checks?: ConsumerCheck[];
+  events?: { at: string; actor: string | null; action: string; step: number; percent: number }[];
+}

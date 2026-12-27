@@ -3,6 +3,7 @@ import { Link, NavLink, useParams, useSearchParams } from "react-router";
 import { ApiError, STATES, api, appPath, refusing, type Adoption, type Change, type Consumer, type ConsumerCheck, type Token, type Version, type Violation } from "../api";
 import { AdoptionBar, Changes, ErrorNote, Loading, Page, STATE_LABEL, StateBadge, Time, describe, useLoad } from "../ui";
 import { ConsumerChecks, ForceToggle, Promote, SchemaImpactView, useSchemaImpact } from "./Compat";
+import { Rollouts } from "./Rollouts";
 
 interface AppData {
   slug: string;
@@ -175,21 +176,20 @@ function PushSchema({ data, onDone }: { data: AppData; onDone: () => void }) {
   );
 }
 
-type Tab = "consumers" | "versions" | "publish" | "promote" | "tokens";
+type Tab = "consumers" | "versions" | "rollouts" | "publish" | "promote" | "tokens";
 
 function EnvView({ data, env, onChange }: { data: AppData; env: AppData["environments"][number]; onChange: () => void }) {
   const [params, setParams] = useSearchParams();
   const tab = (params.get("tab") as Tab | null) ?? "consumers";
   const canPublish = atLeast(data.role, env.protected ? "approver" : "maintainer");
+  // A maintainer in a protected environment can still start a rollout, which then waits for an approver.
+  const canRollOut = atLeast(data.role, "maintainer");
   const tabs: [Tab, string][] = [
     ["consumers", "Consumers"],
     ["versions", "Versions"],
-    ...(canPublish
-      ? ([
-          ["publish", "Publish"],
-          ["promote", "Promote"],
-        ] as [Tab, string][])
-      : []),
+    ["rollouts", "Rollouts"],
+    ...(canRollOut ? ([["publish", "Publish"]] as [Tab, string][]) : []),
+    ...(canPublish ? ([["promote", "Promote"]] as [Tab, string][]) : []),
     ["tokens", "Consumer tokens"],
   ];
   const base = appPath(data.project, data.slug, env.environment);
@@ -197,9 +197,9 @@ function EnvView({ data, env, onChange }: { data: AppData; env: AppData["environ
   const names = data.environments.map((e) => e.environment);
   const at = names.indexOf(env.environment);
   const sources = [...names.slice(0, at).reverse(), ...names.slice(at + 1)].filter((n) => data.environments.find((e) => e.environment === n)?.head);
-  const done = () => {
+  const done = (to: Tab = "consumers") => {
     onChange();
-    setParams({ tab: "consumers" });
+    setParams({ tab: to });
   };
   return (
     <>
@@ -246,10 +246,9 @@ function EnvView({ data, env, onChange }: { data: AppData; env: AppData["environ
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} tabIndex={0}>
         {tab === "consumers" && <Consumers base={base} data={data} env={env.environment} />}
         {tab === "versions" && <Versions base={base} canPublish={canPublish} onChange={onChange} />}
-        {tab === "publish" && canPublish && (
-          <Publish base={base} env={env.environment} data={data} head={env.head} onPublished={done} />
-        )}
-        {tab === "promote" && canPublish && <Promote key={env.head?.seq} base={base} env={env.environment} sources={sources} head={env.head} onPromoted={done} />}
+        {tab === "rollouts" && <Rollouts base={base} canAct={canRollOut} onChange={onChange} />}
+        {tab === "publish" && canRollOut && <Publish base={base} env={env.environment} data={data} head={env.head} direct={canPublish} onPublished={done} />}
+        {tab === "promote" && canPublish && <Promote key={env.head?.seq} base={base} env={env.environment} sources={sources} head={env.head} onPromoted={() => done()} />}
         {tab === "tokens" && <Tokens base={base} project={data.project} canEdit={atLeast(data.role, "maintainer")} />}
       </div>
     </>
@@ -420,13 +419,17 @@ function VersionDetail({ base, v, canRollback, onRolledBack }: { base: string; v
   );
 }
 
-function Publish({ base, env, data, head, onPublished }: { base: string; env: string; data: AppData; head: Version | null; onPublished: () => void }) {
+function Publish({ base, env, data, head, direct, onPublished }: { base: string; env: string; data: AppData; head: Version | null; direct: boolean; onPublished: (to?: Tab) => void }) {
   const current = useLoad(() => (head ? api<Version>("GET", `${base}/versions/${head.seq}`) : Promise.resolve(null)), [base, head?.seq]);
   const [text, setText] = useState<string | null>(null);
   const [format, setFormat] = useState("json");
   const [message, setMessage] = useState("");
   const [check, setCheck] = useState<{ valid: boolean; violations: Violation[]; warnings: Violation[]; consumers?: ConsumerCheck[] } | null>(null);
   const [force, setForce] = useState(false);
+  const [gradualChoice, setGradual] = useState(false);
+  const gradual = gradualChoice || !direct;
+  const [steps, setSteps] = useState("5, 25, 50, 100");
+  const [hold, setHold] = useState(5);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const content = text ?? (current.data ? JSON.stringify(current.data.document, null, 2) : head ? "" : "{\n}\n");
@@ -447,8 +450,10 @@ function Publish({ base, env, data, head, onPublished }: { base: string; env: st
     setBusy(true);
     setError(null);
     try {
-      await api("POST", `${base}/versions`, { content, format, message, expected_seq: head?.seq ?? 0, force });
-      onPublished();
+      const body = { content, format, message, expected_seq: head?.seq ?? 0, force };
+      if (gradual) await api("POST", `${base}/rollouts`, { ...body, steps: steps.split(",").map(Number), hold_seconds: Math.round(hold * 60) });
+      else await api("POST", `${base}/versions`, body);
+      onPublished(gradual ? "rollouts" : undefined);
     } catch (err) {
       if (err instanceof ApiError && err.code === "head_moved") {
         setError(`Someone published #${String(err.details?.actual_seq)} while you were editing. Reload the page, then reapply your change.`);
@@ -459,6 +464,7 @@ function Publish({ base, env, data, head, onPublished }: { base: string; env: st
   }
 
   if (data.latest_schema_version === null) return <p className="note">This application has no schema yet. Push one first (application page → Schemas).</p>;
+  if (!direct && !head) return <p className="note">This environment is protected and has no version yet: an approver publishes the first one.</p>;
   return (
     <form onSubmit={submit} className="stack publish">
       <p className="muted">
@@ -508,13 +514,34 @@ function Publish({ base, env, data, head, onPublished }: { base: string; env: st
         <input value={message} onChange={(e) => setMessage(e.target.value)} required />
       </label>
       <ForceToggle checks={check?.consumers} force={force} setForce={setForce} />
+      {head && (
+        <fieldset className="stack">
+          <label className="inline">
+            <input type="checkbox" checked={gradual} disabled={!direct} onChange={(e) => setGradual(e.target.checked)} />
+            Roll out gradually: a growing share of instances gets it first; #{head.seq} stays current until the last step
+          </label>
+          {!direct && <p className="muted small">This environment is protected: your rollout starts once an approver approves it.</p>}
+          {gradual && (
+            <div className="inline-form">
+              <label>
+                Steps (% of instances)
+                <input value={steps} onChange={(e) => setSteps(e.target.value)} pattern="\s*\d+(\s*,\s*\d+)*\s*" required />
+              </label>
+              <label>
+                Hold each step (minutes)
+                <input type="number" min={0} step="any" value={hold} onChange={(e) => setHold(Number(e.target.value))} required />
+              </label>
+            </div>
+          )}
+        </fieldset>
+      )}
       {error && (
         <p className="note note-error" role="alert">
           {error}
         </p>
       )}
       <button className="btn btn-primary" disabled={busy || check?.valid === false || (refusing(check?.consumers).length > 0 && !force)}>
-        {busy ? "Publishing…" : "Publish"}
+        {busy ? "Publishing…" : gradual ? "Start rollout" : "Publish"}
       </button>
     </form>
   );
