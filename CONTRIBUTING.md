@@ -4,7 +4,7 @@ Thank you for helping. Small, focused pull requests are easiest to review.
 
 ## Build and test
 
-Requirements: Rust (stable, 1.88 or newer) and, for the dashboard and the TypeScript SDK, Node.js 22
+Requirements: Rust (stable, 1.89 or newer) and, for the dashboard and the TypeScript SDK, Node.js 22
 or newer.
 
 ```sh

@@ -18,6 +18,7 @@ tallyset-server.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
+jiff = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
 [dev-dependencies]

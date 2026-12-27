@@ -10,7 +10,7 @@
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use argon2::Argon2;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use axum::extract::FromRequestParts;
 use axum::http::Method;
 use axum::http::request::Parts;
@@ -62,12 +62,11 @@ pub fn sha256_hex(s: &str) -> String {
 pub fn hash_password(password: &str) -> String {
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).expect("the OS random source is available");
-    let salt = SaltString::encode_b64(&salt).expect("16 bytes is a valid salt");
-    Argon2::default().hash_password(password.as_bytes(), &salt).expect("argon2 hashing").to_string()
+    Argon2::default().hash_password_with_salt(password.as_bytes(), &salt).expect("argon2 hashing").to_string()
 }
 
 pub fn verify_password(password: &str, hash: &str) -> bool {
-    PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
+    Argon2::default().verify_password(password.as_bytes(), hash).is_ok()
 }
 
 /// Minimum password policy: length only (NIST SP 800-63B favors length over composition rules).
@@ -266,6 +265,10 @@ mod tests {
         assert!(verify_password("correct horse battery", &h));
         assert!(!verify_password("wrong", &h));
         assert!(!verify_password("x", "not a hash"));
+        // Made by argon2 0.5 (Tallyset 1.x): stored hashes must keep verifying after upgrades.
+        let old = "$argon2id$v=19$m=19456,t=2,p=1$BwcHBwcHBwcHBwcHBwcHBw$WLRGUa13/B3MXznFse33FId4O++DaYL6ulYUMEhpRqE";
+        assert!(verify_password("correct horse battery", old));
+        assert!(!verify_password("correct horse batterz", old));
         let (t, hash, prefix) = new_token("consumer");
         assert!(t.starts_with("tsc_") && t.len() == 68);
         assert_eq!(hash, sha256_hex(&t));
