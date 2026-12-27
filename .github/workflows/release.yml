@@ -1,0 +1,129 @@
+name: release
+# A pushed tag vX.Y.Z releases X.Y.Z, and only after these pass:
+# - the tag matches the workspace, dashboard and TypeScript SDK versions;
+# - the changelog has a section for that version;
+# - every CI gate passes.
+# The release then publishes archives (binary + dashboard) with SHA-256 checksums.
+#
+# A manual run (workflow_dispatch, with the version) is a release candidate: the same checks, CI, archives and
+# checksums, uploaded as workflow artifacts. It publishes nothing.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to build as a release candidate, for example 1.0.0 (no tag is created)"
+        required: true
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        name: Tag, workspace, dashboard, SDK and changelog agree
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          tag="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          web=$(node -p 'require("./web/package.json").version')
+          sdk=$(node -p 'require("./sdk/typescript/package.json").version')
+          echo "tag $tag, workspace $crate, dashboard $web, sdk $sdk"
+          test "$tag" = "$crate" && test "$tag" = "$web" && test "$tag" = "$sdk"
+          grep -q "^## \[$tag\]" CHANGELOG.md || { echo "CHANGELOG.md has no '## [$tag]' section"; exit 1; }
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+      - name: Release notes from the changelog
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          awk -v v="[$VERSION]" 'index($0, "## " v) == 1 {p=1; next} p && /^## / {exit} p' CHANGELOG.md > notes.md
+          test -s notes.md
+          cat notes.md
+      - uses: actions/upload-artifact@v4
+        with: { name: notes, path: notes.md }
+
+  ci:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  dashboard:
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: "24", cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: npm ci && npm run build
+        working-directory: web
+      - uses: actions/upload-artifact@v4
+        with: { name: web-dist, path: web/dist }
+
+  build:
+    needs: [check, ci, dashboard]
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, ext: "" }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, ext: .exe }
+          - { os: macos-15, target: aarch64-apple-darwin, ext: "" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: web-dist, path: web-dist }
+      - run: cargo build --release --locked -p tallyset-cli
+      - name: The binary reports the release version
+        shell: bash
+        run: test "$(target/release/tallyset${{ matrix.ext }} --version)" = "tallyset ${{ needs.check.outputs.version }}"
+      - name: Package
+        shell: bash
+        run: |
+          name="tallyset-${{ needs.check.outputs.version }}-${{ matrix.target }}"
+          mkdir -p "$name/web"
+          cp target/release/tallyset${{ matrix.ext }} "$name/"
+          cp -r web-dist/. "$name/web/"
+          cp LICENSE README.md CHANGELOG.md "$name/"
+          if [ "${{ matrix.ext }}" = .exe ]; then 7z a -bd "$name.zip" "$name" >/dev/null; else tar czf "$name.tar.gz" "$name"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: tallyset-*.*z*
+
+  checksums:
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: dist, pattern: archive-*, merge-multiple: true }
+      - uses: actions/download-artifact@v8
+        with: { name: notes, path: dist }
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum tallyset-* > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with: { name: release, path: dist }
+
+  github-release:
+    if: github.event_name == 'push'
+    needs: [check, checksums]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: release, path: dist }
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag
+          --title "Tallyset ${{ needs.check.outputs.version }}" --notes-file dist/notes.md
+          dist/tallyset-* dist/SHA256SUMS

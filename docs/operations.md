@@ -1,0 +1,109 @@
+# Operating Tallyset
+
+## Install
+
+Download the archive for your platform from the
+[releases page](https://github.com/bloopdex/tallyset/releases) and check it:
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing      # Linux; on macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
+tar xzf tallyset-<version>-<target>.tar.gz    # Windows: unzip the .zip
+```
+
+Each archive holds the `tallyset` binary and the dashboard (`web/`). To build from source:
+`cargo build --release -p tallyset-cli` and `cd web && npm ci && npm run build`.
+
+## First start
+
+```sh
+TALLYSET_PASSWORD='a long password' tallyset admin bootstrap --data /var/lib/tallyset
+tallyset serve --data /var/lib/tallyset --web /opt/tallyset/web \
+  --listen 0.0.0.0:8470 --tls-cert /etc/tallyset/cert.pem --tls-key /etc/tallyset/key.pem
+```
+
+`bootstrap` creates the first administrator; run again, it resets that user's password and ends
+their sessions (the recovery path if the password is lost). The password comes from
+`TALLYSET_PASSWORD` or the first line of standard input, never from a command-line argument.
+
+## Settings
+
+| Flag | Environment | Default | Meaning |
+|---|---|---|---|
+| `--data` | `TALLYSET_DATA` | `tallyset-data` | Data directory (created with mode 0700 on Unix). |
+| `--listen` | `TALLYSET_LISTEN` | `127.0.0.1:8470` | Address and port. |
+| `--tls-cert`, `--tls-key` | `TALLYSET_TLS_CERT`, `TALLYSET_TLS_KEY` | — | PEM certificate chain and key; enables HTTPS. |
+| `--web` | `TALLYSET_WEB` | — | Directory of the built dashboard. Without it, only the API is served. |
+| `--allow-plaintext` | — | off | Serve plain HTTP on a non-loopback address. Use only behind a TLS-terminating proxy. |
+| `--stale-after` | — | 150 | Seconds of silence after which a consumer counts as stale. |
+| `--rate-limit` | — | 6000 | Requests per minute per client address (0 = off). |
+| — | `TALLYSET_LOG` | `info` | Log filter (`warn`, `debug`, `tallyset_server=debug`…). |
+
+Plain HTTP is refused on any non-loopback address unless `--allow-plaintext` is given. Session
+cookies are `Secure`, so the dashboard needs HTTPS (or `localhost`) in a browser.
+
+## Behind a reverse proxy
+
+Terminate TLS at the proxy and pass `--allow-plaintext --listen 127.0.0.1:8470`. Long polls last
+up to 60 seconds: set the proxy's read timeout to at least 90 seconds. nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8470;
+    proxy_read_timeout 90s;
+    proxy_buffering off;
+}
+```
+
+The rate limit sees the proxy's address for every client; raise `--rate-limit` or set it to 0 and
+limit at the proxy instead.
+
+## Logs, health, metrics
+
+- Logs are JSON lines on standard error, one per request (method, path without query, status,
+  duration, client address), never with request bodies, tokens or document values.
+- `GET /healthz` answers `ok` while the process runs; `GET /readyz` checks the database.
+- `GET /metrics` (administrators; use an API token) serves Prometheus text: request, publish,
+  validation, delivery and report counters, consumer and stale gauges, and consumers by adoption
+  state of their current version (`tallyset_head_adoption{state=…}`).
+
+## Backup and restore
+
+The database is one SQLite file, `tallyset.db`, in the data directory.
+
+- **Backup, while running:** `tallyset admin backup --data /var/lib/tallyset --to /backups/tallyset-$(date +%F).db`
+  writes a consistent copy (SQLite `VACUUM INTO`) and refuses to overwrite an existing file.
+- **Restore:** stop the server; move `tallyset.db`, `tallyset.db-wal` and `tallyset.db-shm` aside;
+  copy the backup to `tallyset.db`; start the server. It checks the file's integrity at start.
+- Before any schema migration, the server writes `tallyset.db.pre-migration-<N>` next to the
+  database automatically.
+
+## Upgrades
+
+Stop the old version, start the new one on the same data directory. Migrations run at start, in
+one transaction each, after the automatic backup above. A database from a *newer* Tallyset is
+refused with a message (no downgrade). Read the release notes for anything else.
+
+## Systemd
+
+```ini
+[Unit]
+Description=Tallyset
+After=network-online.target
+
+[Service]
+User=tallyset
+ExecStart=/opt/tallyset/tallyset serve --data /var/lib/tallyset --web /opt/tallyset/web --listen 0.0.0.0:8470 --tls-cert /etc/tallyset/cert.pem --tls-key /etc/tallyset/key.pem
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tallyset
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## Capacity
+
+One process and one SQLite file. Each waiting long poll holds one connection; the server answers
+waiting consumers when a version is published. Measured numbers are in [benchmarks.md](benchmarks.md)
+once published; until then, plan for one instance per installation (no clustering).
