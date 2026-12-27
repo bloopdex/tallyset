@@ -38,7 +38,7 @@ Server-sent events only if measurements show long polling is the bottleneck.
 **Acceptance:** a change rolls out progressively with visible progress, and stops itself when
 instances reject or fail it.
 
-## Phase 5: Hardening → v4.0.0
+## Phase 5: Hardening → v4.0.0 (released: [v4.0.0](https://github.com/bloopdex/tallyset/releases/tag/v4.0.0))
 Threat model and security review; parser fuzzing; benchmarks with a documented baseline; upgrade
 tests from every earlier major's database; audit export; retention; deployment documentation
 (systemd, container, reverse proxy, TLS); accessibility audit; API stability and deprecation policy.
