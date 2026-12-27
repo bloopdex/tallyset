@@ -49,6 +49,25 @@ Append-only tables (versions, schema versions, adoption events, audit events) ar
 a test refuses any `UPDATE`/`DELETE` statement on them in the server's source, and database
 triggers abort such statements.
 
+## Compatibility and promotion
+
+Two questions are answered before anything is stored ([ADR-002](adr/002-json-schema-profile-and-compatibility.md)):
+
+- **Is a schema change safe?** `compat::compare` walks the old and new schema over the keywords
+  Tallyset analyses (types, required, properties and `additionalProperties`, enums and constants,
+  bounds, lengths, patterns, items) and classifies each difference compatible, review or breaking.
+  Anything outside that profile is *review*, never silently compatible. The server also validates
+  every environment's current document against the new schema.
+- **Will running instances accept this document?** Consumers declare the schema version they were
+  built for. Before publishing, the document is validated against each declared version with an
+  active consumer. This is exact, not a heuristic: it is the same validation the old schema would
+  do. A failure refuses the publish unless forced, and a forced publish is audited.
+
+**Promotion** copies an environment's current version to another as a new version, recording
+`promoted_from`. Fields marked `x-tallyset-scope: environment` keep the target's values, or are
+left out if the target has none. The result goes through the same validation, consumer checks and
+compare-and-swap as any publish.
+
 ## Distribution
 
 Level-triggered and at-least-once ([ADR-003](adr/003-level-triggered-distribution.md)). A consumer
@@ -62,7 +81,9 @@ not change state; a report must carry the version's content hash.
 
 SQLite through `rusqlite` with the bundled library: WAL journal, `synchronous=FULL`, foreign keys
 on, an integrity check at start, migrations tracked in `user_version`, each in a transaction and
-preceded by an automatic `VACUUM INTO` backup. One connection behind a mutex serves all requests;
+preceded by an automatic `VACUUM INTO` backup. A lock file (`tallyset.lock`) keeps a second server or a restore off a data directory in use.
+Backups are verified after writing (full integrity check); a restore verifies first, moves the
+current database aside and puts it back on failure. One connection behind a mutex serves all requests;
 measured limits are in [benchmarks.md](benchmarks.md).
 
 ## Dashboard

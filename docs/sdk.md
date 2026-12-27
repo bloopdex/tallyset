@@ -84,6 +84,15 @@ await watcher.start();        // applies the cached version first, if any
 // watcher.status(); await watcher.stop();
 ```
 
+Install the tarball attached to each release (the package is not on the npm registry):
+`npm install https://github.com/bloopdex/tallyset/releases/download/vX.Y.Z/tallyset-sdk-X.Y.Z.tgz`.
+It loads with `import` and with `require`, so CommonJS applications (NestJS, Jest) can use it.
+
+`schemaVersion` is the schema version this build was written against. Declare it: the server then
+refuses to publish a document this build would reject, and names the instances concerned.
+A worked integration in a NestJS service is described in
+[examples/nestjs.md](examples/nestjs.md).
+
 ## Protocol reference
 
 The OpenAPI document ([api/openapi.yaml](api/openapi.yaml), tag `distribution`) is the contract.

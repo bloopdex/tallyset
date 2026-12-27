@@ -29,6 +29,7 @@ fn publishing_is_checked_against_the_schemas_running_consumers_declared() {
     assert_eq!(v.body["valid"], true, "valid under the latest schema: {}", v.text);
     assert_eq!(v.body["consumer_checks"][0]["schema_version"], 1);
     assert_eq!(v.body["consumer_checks"][0]["consumers"], 1);
+    assert_eq!(v.body["consumer_checks"][0]["instances"], json!(["old-build"]), "names the instances concerned");
     assert_eq!(v.body["consumer_checks"][0]["compatible"], false);
 
     let refused = s.publish("development", doc.clone(), Some(1));

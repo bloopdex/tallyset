@@ -3,7 +3,7 @@ name: release
 # - the tag matches the workspace, dashboard and TypeScript SDK versions;
 # - the changelog has a section for that version;
 # - every CI gate passes.
-# The release then publishes archives (binary + dashboard) with SHA-256 checksums.
+# The release then publishes archives (binary + dashboard) and the TypeScript SDK tarball, with SHA-256 checksums.
 #
 # A manual run (workflow_dispatch, with the version) is a release candidate: the same checks, CI, archives and
 # checksums, uploaded as workflow artifacts. It publishes nothing.
@@ -95,8 +95,26 @@ jobs:
           name: archive-${{ matrix.target }}
           path: tallyset-*.*z*
 
+  # The TypeScript SDK as an npm tarball (`npm install <url of the asset>`); not on the npm registry.
+  sdk:
+    needs: [check, ci]
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: "24", cache: npm, cache-dependency-path: sdk/typescript/package-lock.json }
+      - run: npm ci && npm run build && npm pack
+      - run: test -f "tallyset-sdk-${{ needs.check.outputs.version }}.tgz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-sdk
+          path: sdk/typescript/tallyset-sdk-*.tgz
+
   checksums:
-    needs: [check, build]
+    needs: [check, build, sdk]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v8

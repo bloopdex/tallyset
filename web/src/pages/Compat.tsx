@@ -22,7 +22,10 @@ export function ConsumerChecks({ checks }: { checks: ConsumerCheck[] | undefined
   return (
     <ul className="checks" aria-label="Running instances">
       {checks.map((c) => {
-        const who = `${c.consumers} running instance${c.consumers === 1 ? "" : "s"} built for schema v${c.schema_version}`;
+        const names = c.instances ?? [];
+        const more = c.consumers - names.length;
+        const list = names.length ? ` (${names.join(", ")}${more > 0 ? ` and ${more} more` : ""})` : "";
+        const who = `${c.consumers} running instance${c.consumers === 1 ? "" : "s"} built for schema v${c.schema_version}${list}`;
         if (c.compatible === true)
           return (
             <li key={c.schema_version} className="check-ok">

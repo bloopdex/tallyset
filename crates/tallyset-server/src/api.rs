@@ -1171,6 +1171,9 @@ async fn rollback(
 
 /// `doc` checked against each schema version that the environment's active consumers declared
 /// they were built for (ADR-002: exact compatibility is validation).
+/// How many instance ids a consumer check names.
+const INSTANCE_SAMPLE: i64 = 20;
+
 fn consumer_checks(c: &Connection, app: i64, env: i64, doc: &Value, stale_after: Duration) -> ApiResult<Vec<Value>> {
     let mut s = c.prepare(
         "SELECT schema_version, COUNT(*) FROM consumers
@@ -1179,15 +1182,24 @@ fn consumer_checks(c: &Connection, app: i64, env: i64, doc: &Value, stale_after:
     )?;
     let groups: Vec<(i64, i64)> =
         s.query_map(params![app, env, crate::db::ago(stale_after)], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    // Which instances, so whoever is refused knows where to look; a sample, since a fleet can be large.
+    let mut ids = c.prepare(
+        "SELECT instance_id FROM consumers
+         WHERE application_id = ?1 AND environment_id = ?2 AND last_seen >= ?3 AND schema_version = ?4
+         ORDER BY instance_id LIMIT ?5",
+    )?;
     let mut out = Vec::new();
     for (n, consumers) in groups {
+        let instances: Vec<String> = ids
+            .query_map(params![app, env, crate::db::ago(stale_after), n, INSTANCE_SAMPLE], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         out.push(match load_schema(c, app, Some(n)) {
             Ok((_, _, schema)) => {
                 let report = schema.validate(doc);
-                json!({"schema_version": n, "consumers": consumers, "compatible": report.is_valid(), "report": report})
+                json!({"schema_version": n, "consumers": consumers, "instances": instances, "compatible": report.is_valid(), "report": report})
             }
             // Declared by the application but never pushed: nothing to check against.
-            Err(_) => json!({"schema_version": n, "consumers": consumers, "compatible": null}),
+            Err(_) => json!({"schema_version": n, "consumers": consumers, "instances": instances, "compatible": null}),
         });
     }
     Ok(out)

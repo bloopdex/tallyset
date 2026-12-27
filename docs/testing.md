@@ -18,11 +18,11 @@ The web end-to-end tests and the TypeScript SDK tests start the real `tallyset` 
 
 | Layer | Where | What |
 |---|---|---|
-| Unit | `crates/*/src` (`#[cfg(test)]`) | Canonical form and hashing, YAML/TOML parsing and duplicate keys, schema keywords, secret-reference syntax, diff and masking, the adoption state machine, password and token hashing, migrations, refusal of corrupt or newer databases, backup, rate limiter. |
-| Integration (HTTP) | `crates/tallyset-server/tests/api.rs` | The server in-process on a real socket and a temporary database; every scenario below. |
+| Unit | `crates/*/src` (`#[cfg(test)]`) | Canonical form and hashing, YAML/TOML parsing and duplicate keys, schema keywords, secret-reference syntax, diff and masking, the adoption state machine, password and token hashing, migrations (backup first, a failing migration changes nothing), refusal of corrupt or newer databases, verified backup and restore, schema compatibility rules, promotion, rate limiter. |
+| Integration (HTTP) | `crates/tallyset-server/tests/api.rs`, `compat.rs` | The server in-process on a real socket and a temporary database; every scenario below. |
 | Contract | `crates/tallyset-server/tests/openapi.rs` | Every operation in `docs/api/openapi.yaml` is routed and every route is documented. |
 | Invariant | `crates/tallyset-server/tests/immutability.rs` | No code path updates or deletes history; the database refuses to. |
-| CLI end to end | `crates/tallyset-cli/tests/cli.rs` | The binary: bootstrap, serve, the operator workflow, exit codes, server log contains no secrets. |
+| CLI end to end | `crates/tallyset-cli/tests/cli.rs` | The binary: bootstrap, serve, the operator workflow, exit codes, schema check, promotion, doctor, a second server on one data directory refused, server log contains no secrets. |
 | SDK | `crates/tallyset-sdk/tests/watcher.rs`, `sdk/typescript/test` | Against a real server: apply, confirm, reject, failed health check and revert, secrets, offline start from cache, server restart. |
 | Dashboard unit | `web/src/*.test.tsx` | Components (Vitest, Testing Library). |
 | Dashboard end to end | `web/e2e` | Playwright on Chromium against the real binary: sign-in, publish, conflicts, consumer detail, rollback, tokens, keyboard use, and axe WCAG 2.1 AA checks on every page. |
@@ -42,8 +42,12 @@ The web end-to-end tests and the TypeScript SDK tests start the real `tallyset` 
 | Two operators publishing at once | `two_operators_racing_one_wins_one_gets_a_conflict` (8 threads, exactly one wins) |
 | Rollback | `rollback_publishes_a_new_version_with_old_content` |
 | Invalid document with a literal secret | `invalid_documents_are_refused_without_echoing_values` |
-
-Failed database migrations are covered from v2.0.0, when the first migration after the initial one exists.
+| Publish a document a running instance would reject | `publishing_is_checked_against_the_schemas_running_consumers_declared` |
+| Breaking schema change | `schema_changes_are_explained_and_checked_against_current_documents` |
+| Promotion overwriting an environment-specific value | `promotion_carries_shared_fields_and_keeps_environment_ones` |
+| Migration fails half way | `a_failed_migration_changes_nothing` |
+| Restore from a corrupt file, or while a server runs | `restore_replaces_the_database_after_verifying_the_backup` |
+| Two servers on one data directory | `schema_checks_compatibility_and_promotion_through_the_binary` |
 
 ## Screenshots
 

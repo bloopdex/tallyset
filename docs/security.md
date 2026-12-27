@@ -35,6 +35,10 @@ directory is created 0700 on Unix).
 | Forged or misdirected adoption report | Report must carry the version's content hash; consumer token scopes it to its application and environment. | `reports_are_idempotent_monotonic_and_hash_checked` |
 | Tampered SDK cache | The cache is ignored if its content no longer matches its hash. | SDK tests |
 | Rewriting history | Triggers abort `UPDATE`/`DELETE` on append-only tables. | `the_database_refuses_to_rewrite_history` |
+| Publishing what running instances would reject | Documents are validated against every schema version active instances declared; refused (`409`) unless forced, and a forced publish is audited with the schema versions concerned. | `publishing_is_checked_against_the_schemas_running_consumers_declared` |
+| Promotion overwriting environment-specific values (endpoints, credentials references) | Fields marked `x-tallyset-scope: environment` keep the target's values. | `promotion_carries_shared_fields_and_keeps_environment_ones`, `promotion_keeps_the_target_environment_values` |
+| Restoring a corrupt backup, or two processes writing one database | Backups are verified after writing and before restoring; the current database is kept aside and put back on failure; a lock file allows one process per data directory. | `restore_replaces_the_database_after_verifying_the_backup`, CLI test (second server refused) |
+| Diagnostics leaking secrets | `tallyset doctor` prints statuses, counts and identifiers, never tokens or document values. | `schema_checks_compatibility_and_promotion_through_the_binary` |
 | Vulnerable dependency | `cargo deny` (advisories, licenses, sources) and `npm audit` in CI; Dependabot. | CI |
 
 ## Not covered

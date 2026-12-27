@@ -18,7 +18,8 @@ const watcher = new Watcher(
 await watcher.start();
 ```
 
-Not yet published to npm; install from a release or the repository (`npm run build`, then depend
-on the folder). Behaviour and protocol: [docs/sdk.md](../../docs/sdk.md).
+Not on the npm registry: install the tarball attached to each release,
+`npm install https://github.com/bloopdex/tallyset/releases/download/vX.Y.Z/tallyset-sdk-X.Y.Z.tgz`.
+Works with both `import` and `require` (CommonJS applications such as NestJS, and Jest). Behaviour and protocol: [docs/sdk.md](../../docs/sdk.md).
 
 License: Apache-2.0.

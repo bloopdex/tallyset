@@ -8,6 +8,7 @@ Tallyset was called ConfigHub during research; the Phase 0 documents keep that n
 | CLI | [cli.md](cli.md) |
 | HTTP API (OpenAPI) | [api/openapi.yaml](api/openapi.yaml) |
 | SDKs and the distribution protocol | [sdk.md](sdk.md) |
+| Example: NestJS service | [examples/nestjs.md](examples/nestjs.md) |
 | Architecture | [architecture.md](architecture.md) |
 | Security model | [../SECURITY.md](../SECURITY.md), [security.md](security.md) |
 | Testing | [testing.md](testing.md) |

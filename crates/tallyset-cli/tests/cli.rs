@@ -201,6 +201,7 @@ fn schema_checks_compatibility_and_promotion_through_the_binary() {
     ] {
         assert!(doc.contains(want), "{want}\n{doc}");
     }
+    assert!(!doc.contains(&token) && !doc.contains("https://prod"), "doctor prints no token or value:\n{doc}");
     let bad = tallyset(dir, &server, "tsp_wrong", &["doctor"]);
     assert_eq!(bad.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&bad.stdout).contains("FAIL token"));

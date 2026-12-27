@@ -1054,7 +1054,13 @@ fn consumer_checks(checks: &Value) -> String {
         .into_iter()
         .flatten()
         .map(|c| {
-            let who = format!("{} running instance(s) built for schema version {}", c["consumers"], c["schema_version"]);
+            let mut who = format!("{} running instance(s) built for schema version {}", c["consumers"], c["schema_version"]);
+            let names: Vec<&str> = c["instances"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !names.is_empty() {
+                let more = c["consumers"].as_u64().unwrap_or(0).saturating_sub(names.len() as u64);
+                let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+                who = format!("{who} ({}{more})", names.join(", "));
+            }
             match c["compatible"].as_bool() {
                 Some(true) => format!("  ok   {who}"),
                 Some(false) => format!("  FAIL {who} would refuse it:\n{}", violations(&c["report"]["violations"]).replace("\n", "\n  ")),

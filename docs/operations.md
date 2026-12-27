@@ -71,9 +71,17 @@ limit at the proxy instead.
 The database is one SQLite file, `tallyset.db`, in the data directory.
 
 - **Backup, while running:** `tallyset admin backup --data /var/lib/tallyset --to /backups/tallyset-$(date +%F).db`
-  writes a consistent copy (SQLite `VACUUM INTO`) and refuses to overwrite an existing file.
-- **Restore:** stop the server; move `tallyset.db`, `tallyset.db-wal` and `tallyset.db-shm` aside;
-  copy the backup to `tallyset.db`; start the server. It checks the file's integrity at start.
+  writes a consistent copy (SQLite `VACUUM INTO`), refuses to overwrite an existing file, then
+  runs a full integrity check on the copy and prints what it holds. If the copy fails the check the
+  command fails; do not rely on that file.
+- **Restore:** stop the server, then `tallyset admin restore --data /var/lib/tallyset --from FILE`.
+  It verifies the backup first (integrity and a database schema this version can open), moves the
+  current database aside as `tallyset.before-restore-<time>.db`, and puts it back if anything
+  fails. It refuses while a server is using the directory.
+- **Verify a backup without restoring:** `tallyset doctor --data DIR` on a directory holding it as
+  `tallyset.db`, or simply restore into a scratch directory.
+- Only one process uses a data directory at a time: the server and `admin restore` hold
+  `tallyset.lock`. A second server on the same directory exits with an error.
 - Before any schema migration, the server writes `tallyset.db.pre-migration-<N>` next to the
   database automatically.
 

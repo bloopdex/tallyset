@@ -31,7 +31,9 @@ tallyset serve [--data DIR] [--listen ADDR] [--tls-cert PEM --tls-key PEM] [--we
                [--stale-after SECS] [--rate-limit N]
 tallyset admin bootstrap [--data DIR] [--username admin]     # password from TALLYSET_PASSWORD or stdin
 tallyset admin token --username NAME [--name NAME] [--data DIR]
-tallyset admin backup --to FILE [--data DIR]
+tallyset admin backup --to FILE [--data DIR]          # verifies the copy it wrote
+tallyset admin restore --from FILE [--data DIR]       # server stopped; see operations.md
+tallyset doctor [-p P -a A] [--data DIR]              # diagnose this machine, the server and the fleet
 ```
 
 ## Client
@@ -47,9 +49,11 @@ tallyset env create -p P SLUG [--protected]
 
 tallyset schema push -p P -a A FILE -m MESSAGE # JSON or YAML
 tallyset schema list -p P -a A
+tallyset schema check -p P -a A FILE [--fail-on review|breaking]  # impact of a schema change, nothing stored
 
-tallyset config validate -p P -a A FILE [--schema-version N]
-tallyset config publish  -p P -a A -e E FILE -m MESSAGE [--expect-seq N] [--schema-version N]
+tallyset config validate -p P -a A FILE [--schema-version N] [-e E]
+tallyset config publish  -p P -a A -e E FILE -m MESSAGE [--expect-seq N] [--schema-version N] [--force]
+tallyset config promote  -p P -a A -e E --from ENV (-m MESSAGE | --dry-run) [--expect-seq N] [--force]
 tallyset config versions -p P -a A -e E [--limit N]
 tallyset config show     -p P -a A -e E [SEQ]
 tallyset config diff     -p P -a A -e E [--from SEQ] [--to SEQ]
@@ -80,3 +84,35 @@ tallyset config publish -e production config.yaml -m "$MESSAGE" --expect-seq "$s
 ```
 
 If someone published in between, the command exits 4 and nothing is overwritten.
+
+### Schema changes and running instances
+
+`schema check` compares a candidate schema with the current one and with every current document,
+storing nothing. Each change is *compatible*, *review* (old documents may need attention) or
+*breaking* (some valid document becomes invalid). In CI:
+
+```sh
+tallyset schema check -p shop -a api schema.json --fail-on breaking   # exit 3 on a breaking change
+```
+
+Instances report the schema version they were built against. `config validate -e E` and
+`config publish` check the document against each of those versions as well as the latest. If a
+running instance would reject the document, publish exits 4 and lists them; `--force` publishes
+anyway and the audit log records it as `forced_incompatible`.
+
+### Promotion
+
+`config promote -e production --from staging --dry-run` shows the document production would get:
+the staging version, except fields the schema marks environment-scoped
+(`"x-tallyset-scope": "environment"`), which keep production's values. Without `--dry-run` it
+publishes that document as a new version recording where it came from. It follows the same
+validation, consumer checks and `--expect-seq` rules as `publish`.
+
+### `tallyset doctor`
+
+Checks, in order: the transport (TLS or loopback), whether the server answers, its database, the
+token, client and server versions, clock skew, and, with `-p -a`, the schema and the fleet (stale,
+rejected and failed instances). With `--data DIR` it also checks a data directory on this machine,
+read-only and safe while the server runs: a full integrity check and a summary, whether a server is
+using it, and leftover pre-migration and pre-restore copies. Each
+line is `ok`, `warn` or `fail`; any `fail` exits 1. It prints no token or document values.

@@ -66,6 +66,8 @@ export interface Report {
 export interface ConsumerCheck {
   schema_version: number;
   consumers: number;
+  /** Instance ids, sorted; at most 20. */
+  instances?: string[];
   compatible: boolean | null;
   report?: Report;
 }

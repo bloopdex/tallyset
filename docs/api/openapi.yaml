@@ -1008,6 +1008,7 @@ components:
       properties:
         schema_version: { type: integer }
         consumers: { type: integer, description: "Active consumers that declared this schema version." }
+        instances: { type: array, items: { type: string }, description: "Their instance ids, sorted; at most 20." }
         compatible: { type: [boolean, "null"], description: "Null when that schema version was never pushed." }
         report: { $ref: "#/components/schemas/Report" }
     Promotion:
