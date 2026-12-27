@@ -26,7 +26,9 @@ curl -fsSL -o "$dir/$archive" "https://github.com/bloopdex/tallyset/releases/dow
 curl -fsSL -o "$dir/SHA256SUMS" "https://github.com/bloopdex/tallyset/releases/download/v$v/SHA256SUMS"
 (cd "$dir" && grep " $archive\$" SHA256SUMS | sha -c -) || fail "checksum"
 
-if [ "$ext" = zip ]; then unzip -q "$dir/$archive" -d "$dir"; else tar -xzf "$dir/$archive" -C "$dir"; fi
+if [ "$ext" = tar.gz ]; then tar -xzf "$dir/$archive" -C "$dir"
+elif command -v unzip >/dev/null; then unzip -q "$dir/$archive" -d "$dir"
+else (cd "$dir" && 7z x -bd "$archive" >/dev/null); fi # GitHub's Windows runners have 7-Zip, not unzip
 root="$dir/tallyset-$v-$target"
 # Exactly these files; the dashboard's asset names carry a content hash.
 found=$(cd "$root" && find . -type f | sed 's/index-[A-Za-z0-9_-]*\./index-H./' | sort | tr '\n' ' ')
