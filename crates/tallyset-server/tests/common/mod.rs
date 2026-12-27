@@ -98,6 +98,12 @@ impl Server {
         self.consumer_token(env)
     }
 
+    /// An API token for `username`. Users get theirs by signing in; tests take the offline path.
+    pub fn token_for(&self, username: &str) -> String {
+        let db = Db::open(self.dir.path()).unwrap();
+        admin::issue_token(&db, username, "tests").unwrap()
+    }
+
     pub fn consumer_token(&self, env: &str) -> String {
         let r = self.post(&format!("/api/v1/projects/p/apps/web/envs/{env}/tokens"), &self.admin, json!({"name": "fleet"}));
         assert_eq!(r.status, 201, "{}", r.text);

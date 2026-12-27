@@ -155,6 +155,96 @@ impl Schema {
     pub fn environment_pointers(&self, doc: &Value) -> Vec<String> {
         pointers_with(&self.raw, doc, Mark::Environment)
     }
+
+    /// The document `source` becomes when promoted into an environment whose current document is
+    /// `target`: everything from `source`, except fields scoped to one environment, which keep the
+    /// target's values (or are left out when the target has none).
+    pub fn promote(&self, source: &Value, target: Option<&Value>) -> Promotion {
+        let mut document = source.clone();
+        let mut from_source = self.environment_pointers(source);
+        // Deepest and highest-indexed first, so removing one does not move another.
+        from_source.sort_by(|a, b| b.cmp(a));
+        for p in &from_source {
+            remove_at(&mut document, p);
+        }
+        let kept = target.map(|t| self.environment_pointers(t)).unwrap_or_default();
+        for p in &kept {
+            if let Some(v) = target.and_then(|t| t.pointer(p)) {
+                set_at(&mut document, p, v.clone());
+            }
+        }
+        let mut left_out: Vec<String> = from_source.into_iter().filter(|p| !kept.contains(p)).collect();
+        left_out.sort();
+        Promotion { document, kept, left_out }
+    }
+}
+
+/// The result of [`Schema::promote`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Promotion {
+    pub document: Value,
+    /// Environment-scoped fields that keep the target environment's values.
+    pub kept: Vec<String>,
+    /// Environment-scoped fields of the source that the target does not have; they are left out.
+    pub left_out: Vec<String>,
+}
+
+fn tokens(pointer: &str) -> Vec<String> {
+    pointer.split('/').skip(1).map(|t| t.replace("~1", "/").replace("~0", "~")).collect()
+}
+
+fn remove_at(doc: &mut Value, pointer: &str) {
+    let mut t = tokens(pointer);
+    let Some(last) = t.pop() else { return };
+    let mut cur = doc;
+    for k in &t {
+        cur = match cur {
+            Value::Object(m) => match m.get_mut(k) {
+                Some(v) => v,
+                None => return,
+            },
+            Value::Array(a) => match k.parse::<usize>().ok().and_then(|i| a.get_mut(i)) {
+                Some(v) => v,
+                None => return,
+            },
+            _ => return,
+        };
+    }
+    match cur {
+        Value::Object(m) => _ = m.remove(&last),
+        Value::Array(a) => {
+            if let Some(i) = last.parse::<usize>().ok().filter(|i| *i < a.len()) {
+                a.remove(i);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Set the value at `pointer`, creating missing objects on the way; array positions must exist.
+fn set_at(doc: &mut Value, pointer: &str, value: Value) {
+    let mut t = tokens(pointer);
+    let Some(last) = t.pop() else { return };
+    let mut cur = doc;
+    for k in &t {
+        cur = match cur {
+            Value::Object(m) => m.entry(k.clone()).or_insert_with(|| Value::Object(Map::new())),
+            Value::Array(a) => match k.parse::<usize>().ok().and_then(|i| a.get_mut(i)) {
+                Some(v) => v,
+                None => return,
+            },
+            _ => return,
+        };
+    }
+    match cur {
+        Value::Object(m) => _ = m.insert(last, value),
+        Value::Array(a) => {
+            if let Some(slot) = last.parse::<usize>().ok().and_then(|i| a.get_mut(i)) {
+                *slot = value;
+            }
+        }
+        _ => {}
+    }
 }
 
 fn pointers_with(schema: &Value, doc: &Value, mark: Mark) -> Vec<String> {
@@ -333,5 +423,29 @@ mod tests {
         let doc = json!({"port": 1, "db": {"password": "secret://env/P", "host": "h"}});
         assert_eq!(s.secret_pointers(&doc), vec!["/db/password"]);
         assert_eq!(s.environment_pointers(&doc), vec!["/db/host"]);
+    }
+
+    #[test]
+    fn promotion_keeps_the_target_environment_values() {
+        let s = Schema::compile(&json!({
+            "type": "object",
+            "properties": {
+                "timeout": {"type": "integer"},
+                "url": {"type": "string", "x-tallyset-scope": "environment"},
+                "db": {"type": "object", "properties": {"host": {"type": "string", "x-tallyset-scope": "environment"}, "pool": {"type": "integer"}}},
+                "region": {"type": "string", "x-tallyset-scope": "environment"}
+            }
+        }))
+        .unwrap();
+        let staging = json!({"timeout": 900, "url": "https://staging", "db": {"host": "db.staging", "pool": 20}, "region": "eu"});
+        let production = json!({"timeout": 500, "url": "https://prod", "db": {"host": "db.prod", "pool": 10}});
+        let p = s.promote(&staging, Some(&production));
+        assert_eq!(p.document, json!({"timeout": 900, "url": "https://prod", "db": {"host": "db.prod", "pool": 20}}));
+        assert_eq!(p.kept, vec!["/db/host", "/url"]);
+        assert_eq!(p.left_out, vec!["/region"]);
+        // Into an empty environment: scoped fields are left out, everything else is carried.
+        let p = s.promote(&staging, None);
+        assert_eq!(p.document, json!({"timeout": 900, "db": {"pool": 20}}));
+        assert_eq!(p.left_out, vec!["/db/host", "/region", "/url"]);
     }
 }

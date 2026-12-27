@@ -147,6 +147,8 @@ pub async fn serve(opts: ServeOptions) -> Result<(), String> {
             opts.listen
         ));
     }
+    // Held until the server stops: a second server or a restore on this directory is refused.
+    let _lock = db::lock(&opts.data_dir).map_err(|e| e.to_string())?;
     let db = Db::open(&opts.data_dir).map_err(|e| e.to_string())?;
     let state = AppState::new(db, opts.settings.clone());
     let app = router(state, opts.web_dir.clone());

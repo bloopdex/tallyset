@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tallyset_core::adoption::AdoptionState;
-use tallyset_core::diff;
 use tallyset_core::document::{self, Document, Format};
 use tallyset_core::schema::Schema;
+use tallyset_core::{compat, diff};
 
 pub fn router() -> Router<AppState> {
     let app = "/projects/{p}/apps/{a}";
@@ -29,6 +29,7 @@ pub fn router() -> Router<AppState> {
         .route("/tokens/{id}", delete(revoke_api_token))
         .route("/users", get(list_users).post(create_user))
         .route("/users/{username}", axum::routing::patch(update_user))
+        .route("/server", get(server_info))
         .route("/overview", get(overview))
         .route("/audit", get(audit_all))
         .route("/projects", get(list_projects).post(create_project))
@@ -43,6 +44,8 @@ pub fn router() -> Router<AppState> {
         .route(app, get(get_app))
         .route(&format!("{app}/schemas"), get(list_schemas).post(push_schema))
         .route(&format!("{app}/schemas/{{n}}"), get(get_schema))
+        .route(&format!("{app}/schemas/check"), post(check_schema))
+        .route(&format!("{env}/promote"), get(preview_promotion).post(promote))
         .route(&format!("{app}/validate"), post(validate))
         .route(&format!("{app}/diff"), get(diff_envs))
         .route(&format!("{env}/versions"), get(list_versions).post(publish))
@@ -878,7 +881,7 @@ async fn push_schema(
     Json(b): Json<SchemaBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     check_text("message", &b.message, 2000)?;
-    Schema::compile(&b.schema).map_err(|e| ApiError::invalid(e.to_string()))?;
+    let schema = Schema::compile(&b.schema).map_err(|e| ApiError::invalid(e.to_string()))?;
     let canonical = serde_json::to_string(&b.schema).expect("Value serializes");
     let hash = document::content_hash(canonical.as_bytes());
     let v = st
@@ -886,19 +889,27 @@ async fn push_schema(
         .write(move |c| -> ApiResult<Value> {
             let (pid, _) = project_as(c, &user, &p, Role::Maintainer)?;
             let aid = app_id(c, pid, &a)?;
-            let latest: Option<(i64, String)> = c
-                .query_row("SELECT version, hash FROM schema_versions WHERE application_id = ?1 ORDER BY version DESC LIMIT 1", [aid], |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional()?;
-            if latest.as_ref().is_some_and(|l| l.1 == hash) {
-                return Err(ApiError::conflict("unchanged", format!("identical to schema version {}", latest.unwrap().0)));
+            let latest = latest_schema_raw(c, aid)?;
+            if let Some((n, raw)) = &latest
+                && document::content_hash(serde_json::to_string(raw).expect("Value serializes").as_bytes()) == hash
+            {
+                return Err(ApiError::conflict("unchanged", format!("identical to schema version {n}")));
             }
+            let impact = schema_impact(c, pid, aid, latest.as_ref().map(|l| &l.1), &b.schema, &schema)?;
             let n = latest.map_or(1, |l| l.0 + 1);
             c.execute(
                 "INSERT INTO schema_versions (application_id, version, body, hash, author, message, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![aid, n, canonical, hash, user.actor(), b.message, now()],
             )?;
-            audit(c, &user.actor(), "schema.pushed", Some(pid), &format!("application:{a}/schema:{n}"), json!({"hash": hash}))?;
-            Ok(json!({"version": n, "hash": hash}))
+            audit(
+                c,
+                &user.actor(),
+                "schema.pushed",
+                Some(pid),
+                &format!("application:{a}/schema:{n}"),
+                json!({"hash": hash, "verdict": impact["verdict"]}),
+            )?;
+            Ok(json!({"version": n, "hash": hash, "impact": impact}))
         })
         .await?;
     Ok((StatusCode::CREATED, Json(v)))
@@ -938,6 +949,16 @@ async fn get_schema(State(st): State<AppState>, user: User, Path((p, a, n)): Pat
             )
             .optional()?
             .ok_or_else(|| ApiError::not_found("schema version"))
+            .and_then(|mut v| {
+                let previous: Option<String> = c
+                    .query_row("SELECT body FROM schema_versions WHERE application_id = ?1 AND version = ?2", params![aid, n - 1], |r| r.get(0))
+                    .optional()?;
+                if let Some(prev) = previous.and_then(|b| serde_json::from_str::<Value>(&b).ok()) {
+                    let changes = compat::compare(&prev, &v["schema"]);
+                    v["compatibility"] = json!({"compared_to": n - 1, "verdict": compat::verdict(&changes), "changes": changes});
+                }
+                Ok(v)
+            })
         })
         .await?;
     Ok(Json(v))
@@ -950,6 +971,8 @@ struct ValidateBody {
     #[serde(flatten)]
     doc: DocInput,
     schema_version: Option<i64>,
+    /// Also check the document against the schemas this environment's consumers declared.
+    environment: Option<String>,
 }
 
 async fn validate(
@@ -958,6 +981,7 @@ async fn validate(
     Path((p, a)): Path<(String, String)>,
     Json(b): Json<ValidateBody>,
 ) -> ApiResult<Json<Value>> {
+    let stale = st.settings.stale_after;
     let v = st
         .db
         .call(move |c| -> ApiResult<Value> {
@@ -966,7 +990,12 @@ async fn validate(
             let doc = parse_input(&b.doc)?;
             let (_, n, schema) = load_schema(c, aid, b.schema_version)?;
             let report = schema.validate(&doc.value);
-            Ok(json!({"valid": report.is_valid(), "schema_version": n, "content_hash": doc.hash, "report": report}))
+            let mut v = json!({"valid": report.is_valid(), "schema_version": n, "content_hash": doc.hash, "report": report});
+            if let Some(e) = &b.environment {
+                let (env, _) = env_id(c, pid, e)?;
+                v["consumer_checks"] = json!(consumer_checks(c, aid, env, &doc.value, stale)?);
+            }
+            Ok(v)
         })
         .await?;
     st.metrics.validations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -981,6 +1010,9 @@ struct PublishBody {
     message: String,
     /// Compare-and-swap: the seq the author based this on; 0 = "no version yet".
     expected_seq: Option<i64>,
+    /// Publish even if running consumers declared a schema version this document does not satisfy.
+    #[serde(default)]
+    force: bool,
 }
 
 fn check_expected(h: &Option<Head>, expected: Option<i64>) -> ApiResult<()> {
@@ -1033,6 +1065,7 @@ async fn publish(
     Json(b): Json<PublishBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     check_text("message", &b.message, 2000)?;
+    let stale = st.settings.stale_after;
     let (v, app, env) = st
         .db
         .write(move |c| -> ApiResult<(Value, i64, i64)> {
@@ -1050,16 +1083,19 @@ async fn publish(
             if h.as_ref().is_some_and(|h| h.hash == doc.hash && h.schema_version_id == schema_row) {
                 return Err(ApiError::conflict("unchanged", "identical to the current version; nothing to publish"));
             }
+            let checks = consumer_checks(c, s.app, s.env, &doc.value, stale)?;
+            let forced = require_compatible(&checks, b.force)?;
             let warnings = serde_json::to_value(&report.warnings).expect("serializes");
             let id = insert_version(c, &s, &doc, schema_row, h.as_ref(), None, None, &user.actor(), &b.message, &warnings)?;
-            let v = version_json(c, id, false)?;
+            let mut v = version_json(c, id, false)?;
+            v["consumer_checks"] = json!(checks);
             audit(
                 c,
                 &user.actor(),
                 "version.published",
                 Some(s.project),
                 &format!("{a}@{e}#{}", v["seq"]),
-                json!({"content_hash": doc.hash, "schema_version": n, "message": b.message}),
+                json!({"content_hash": doc.hash, "schema_version": n, "message": b.message, "forced_incompatible": forced}),
             )?;
             Ok((v, s.app, s.env))
         })
@@ -1122,6 +1158,238 @@ async fn rollback(
                 Some(s.project),
                 &format!("{a}@{e}#{}", v["seq"]),
                 json!({"to_seq": b.to_seq, "content_hash": doc.hash, "message": b.message}),
+            )?;
+            Ok((v, s.app, s.env))
+        })
+        .await?;
+    st.notify.bump(app, env);
+    st.metrics.publishes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok((StatusCode::CREATED, Json(v)))
+}
+
+// ---------- compatibility ----------
+
+/// `doc` checked against each schema version that the environment's active consumers declared
+/// they were built for (ADR-002: exact compatibility is validation).
+fn consumer_checks(c: &Connection, app: i64, env: i64, doc: &Value, stale_after: Duration) -> ApiResult<Vec<Value>> {
+    let mut s = c.prepare(
+        "SELECT schema_version, COUNT(*) FROM consumers
+         WHERE application_id = ?1 AND environment_id = ?2 AND last_seen >= ?3 AND schema_version IS NOT NULL
+         GROUP BY schema_version ORDER BY schema_version",
+    )?;
+    let groups: Vec<(i64, i64)> =
+        s.query_map(params![app, env, crate::db::ago(stale_after)], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for (n, consumers) in groups {
+        out.push(match load_schema(c, app, Some(n)) {
+            Ok((_, _, schema)) => {
+                let report = schema.validate(doc);
+                json!({"schema_version": n, "consumers": consumers, "compatible": report.is_valid(), "report": report})
+            }
+            // Declared by the application but never pushed: nothing to check against.
+            Err(_) => json!({"schema_version": n, "consumers": consumers, "compatible": null}),
+        });
+    }
+    Ok(out)
+}
+
+/// Refuse (unless forced) a document that running consumers would reject; the schema versions concerned.
+fn require_compatible(checks: &[Value], force: bool) -> ApiResult<Vec<i64>> {
+    let bad: Vec<i64> = checks.iter().filter(|c| c["compatible"] == false).filter_map(|c| c["schema_version"].as_i64()).collect();
+    if !bad.is_empty() && !force {
+        let list = bad.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+        return Err(ApiError::conflict(
+            "incompatible_consumers",
+            format!(
+                "running instances built for schema version {list} would refuse this document; fix it, or publish with `force` to override"
+            ),
+        )
+        .with_details(json!({ "consumer_checks": checks })));
+    }
+    Ok(bad)
+}
+
+/// What a schema change means: the explained differences from the previous version, and whether
+/// each environment's current document still satisfies it.
+fn schema_impact(c: &Connection, project: i64, app: i64, previous: Option<&Value>, raw: &Value, schema: &Schema) -> ApiResult<Value> {
+    let changes = previous.map(|p| compat::compare(p, raw)).unwrap_or_default();
+    let mut envs = Vec::new();
+    let mut s = c.prepare("SELECT id, slug FROM environments WHERE project_id = ?1 ORDER BY position")?;
+    let rows: Vec<(i64, String)> = s.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    for (env, slug) in rows {
+        if let Some(h) = head(c, app, env)? {
+            let content: String = c.query_row("SELECT content FROM versions WHERE id = ?1", [h.id], |r| r.get(0))?;
+            let doc: Value = serde_json::from_str(&content).map_err(|_| ApiError::invalid("stored version is not JSON"))?;
+            let report = schema.validate(&doc);
+            envs.push(json!({"environment": slug, "seq": h.seq, "valid": report.is_valid(), "report": report}));
+        }
+    }
+    Ok(json!({"verdict": compat::verdict(&changes), "changes": changes, "environments": envs}))
+}
+
+fn latest_schema_raw(c: &Connection, app: i64) -> ApiResult<Option<(i64, Value)>> {
+    let row: Option<(i64, String)> = c
+        .query_row("SELECT version, body FROM schema_versions WHERE application_id = ?1 ORDER BY version DESC LIMIT 1", [app], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    row.map(|(n, body)| Ok((n, serde_json::from_str(&body).map_err(|_| ApiError::invalid("stored schema is not JSON"))?))).transpose()
+}
+
+#[derive(Deserialize)]
+struct SchemaCheckBody {
+    schema: Value,
+}
+
+/// What pushing this schema would mean, without pushing it.
+async fn check_schema(
+    State(st): State<AppState>,
+    user: User,
+    Path((p, a)): Path<(String, String)>,
+    Json(b): Json<SchemaCheckBody>,
+) -> ApiResult<Json<Value>> {
+    let schema = Schema::compile(&b.schema).map_err(|e| ApiError::invalid(e.to_string()))?;
+    let v = st
+        .db
+        .call(move |c| -> ApiResult<Value> {
+            let (pid, _) = project_as(c, &user, &p, Role::Viewer)?;
+            let aid = app_id(c, pid, &a)?;
+            let previous = latest_schema_raw(c, aid)?;
+            let mut impact = schema_impact(c, pid, aid, previous.as_ref().map(|p| &p.1), &b.schema, &schema)?;
+            impact["compared_to"] = json!(previous.map(|p| p.0));
+            Ok(impact)
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+// ---------- promotion ----------
+
+#[derive(Deserialize)]
+struct PromoteQuery {
+    from: String,
+}
+
+#[derive(Deserialize)]
+struct PromoteBody {
+    from: String,
+    message: String,
+    expected_seq: Option<i64>,
+    #[serde(default)]
+    force: bool,
+}
+
+struct Plan {
+    json: Value,
+    doc: Document,
+    schema_row: i64,
+    source: i64,
+    target: Option<Head>,
+    checks: Vec<Value>,
+}
+
+/// The document the source environment's current version becomes in the target environment.
+fn plan_promotion(c: &Connection, s: &Scope, from: &str, to: &str, stale_after: Duration) -> ApiResult<Plan> {
+    let (from_env, _) = env_id(c, s.project, from)?;
+    if from_env == s.env {
+        return Err(ApiError::invalid("promote from another environment"));
+    }
+    let src = head(c, s.app, from_env)?.ok_or_else(|| ApiError::conflict("nothing_to_promote", format!("{from} has no version yet")))?;
+    let (src_doc, _) = doc_and_secrets(c, src.id)?;
+    let (schema_n, schema) = schema_by_row(c, src.schema_version_id)?;
+    let target = head(c, s.app, s.env)?;
+    let tgt_doc = target.as_ref().map(|h| doc_and_secrets(c, h.id)).transpose()?.map(|d| d.0);
+    let p = schema.promote(&src_doc, tgt_doc.as_ref());
+    let doc = Document::from_value(p.document).map_err(|e| ApiError::invalid(e.to_string()))?;
+    let report = schema.validate(&doc.value);
+    let checks = consumer_checks(c, s.app, s.env, &doc.value, stale_after)?;
+    let before = tgt_doc.clone().unwrap_or_else(|| json!({}));
+    let mut changes = diff::diff(&before, &doc.value);
+    let mut secrets = schema.secret_pointers(&doc.value);
+    secrets.extend(schema.secret_pointers(&before));
+    diff::mask(&mut changes, &secrets);
+    let json = json!({
+        "from": {"environment": from, "seq": src.seq},
+        "to": {"environment": to, "seq": target.as_ref().map(|h| h.seq)},
+        "schema_version": schema_n,
+        "content_hash": doc.hash,
+        "unchanged": target.as_ref().is_some_and(|h| h.hash == doc.hash),
+        "kept": p.kept,
+        "left_out": p.left_out,
+        "valid": report.is_valid(),
+        "report": report,
+        "consumer_checks": checks,
+        "changes": changes,
+    });
+    Ok(Plan { json, doc, schema_row: src.schema_version_id, source: src.id, target, checks })
+}
+
+/// Preview: what promoting would publish. Changes nothing.
+async fn preview_promotion(
+    State(st): State<AppState>,
+    user: User,
+    Path((p, a, e)): Path<(String, String, String)>,
+    Query(q): Query<PromoteQuery>,
+) -> ApiResult<Json<Value>> {
+    let stale = st.settings.stale_after;
+    let v = st
+        .db
+        .call(move |c| -> ApiResult<Value> {
+            let s = scope(c, &user, &p, &a, &e, Role::Viewer)?;
+            Ok(plan_promotion(c, &s, &q.from, &e, stale)?.json)
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+async fn promote(
+    State(st): State<AppState>,
+    user: User,
+    Path((p, a, e)): Path<(String, String, String)>,
+    Json(b): Json<PromoteBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    check_text("message", &b.message, 2000)?;
+    let stale = st.settings.stale_after;
+    let (v, app, env) = st
+        .db
+        .write(move |c| -> ApiResult<(Value, i64, i64)> {
+            let s = scope(c, &user, &p, &a, &e, Role::Viewer)?;
+            require_publish(&s)?;
+            let plan = plan_promotion(c, &s, &b.from, &e, stale)?;
+            if plan.json["valid"] != true {
+                return Err(ApiError::invalid(format!(
+                    "the promoted document does not satisfy schema version {}",
+                    plan.json["schema_version"]
+                ))
+                .with_details(plan.json));
+            }
+            check_expected(&plan.target, b.expected_seq)?;
+            if plan.json["unchanged"] == true {
+                return Err(ApiError::conflict("unchanged", format!("{e} already has this configuration")));
+            }
+            let forced = require_compatible(&plan.checks, b.force)?;
+            let warnings = serde_json::to_value(&plan.json["report"]["warnings"]).expect("serializes");
+            let id = insert_version(
+                c,
+                &s,
+                &plan.doc,
+                plan.schema_row,
+                plan.target.as_ref(),
+                None,
+                Some(plan.source),
+                &user.actor(),
+                &b.message,
+                &warnings,
+            )?;
+            let mut v = version_json(c, id, false)?;
+            v["consumer_checks"] = json!(plan.checks);
+            audit(
+                c,
+                &user.actor(),
+                "version.promoted",
+                Some(s.project),
+                &format!("{a}@{e}#{}", v["seq"]),
+                json!({"from": plan.json["from"], "content_hash": plan.doc.hash, "message": b.message, "forced_incompatible": forced}),
             )?;
             Ok((v, s.app, s.env))
         })
@@ -1485,6 +1753,17 @@ async fn audit_all(State(st): State<AppState>, user: User, Query(q): Query<Page>
     user.require_admin()?;
     let v = st.db.call(move |c| -> ApiResult<Value> { Ok(json!({ "events": audit_rows(c, None, &q)? })) }).await?;
     Ok(Json(v))
+}
+
+/// For diagnostics: who is asking, and the server's version, settings and clock.
+async fn server_info(State(st): State<AppState>, user: User) -> Json<Value> {
+    Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "database_schema": crate::db::SCHEMA_VERSION,
+        "time": now(),
+        "stale_after_seconds": st.settings.stale_after.as_secs(),
+        "user": {"username": user.username, "is_admin": user.is_admin, "via": if user.via_session { "session" } else { "api token" }},
+    }))
 }
 
 async fn overview(State(st): State<AppState>, user: User) -> ApiResult<Json<Value>> {

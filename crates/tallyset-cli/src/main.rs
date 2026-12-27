@@ -13,6 +13,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 use tallyset_core::document::Format;
 
+mod doctor;
+
 #[derive(Parser)]
 #[command(name = "tallyset", version, about = "Typed runtime configuration with per-instance adoption tracking")]
 struct Cli {
@@ -100,6 +102,16 @@ enum Cmd {
         #[command(subcommand)]
         cmd: UserCmd,
     },
+    /// Check the server, the token, an application's fleet and a data directory; say what to fix.
+    Doctor {
+        #[arg(long, short, env = "TALLYSET_PROJECT")]
+        project: Option<String>,
+        #[arg(long, short, env = "TALLYSET_APP")]
+        app: Option<String>,
+        /// A data directory to check on this machine (read-only; safe while the server runs).
+        #[arg(long, env = "TALLYSET_DATA")]
+        data: Option<PathBuf>,
+    },
     /// The audit log of a project (or of everything, for administrators).
     Audit {
         #[arg(long, short, env = "TALLYSET_PROJECT")]
@@ -153,12 +165,20 @@ enum AdminCmd {
         #[arg(long, default_value = "admin")]
         name: String,
     },
-    /// Write a consistent copy of the database (safe while the server runs).
+    /// Write a consistent copy of the database (safe while the server runs), and verify it.
     Backup {
         #[arg(long, env = "TALLYSET_DATA", default_value = "tallyset-data")]
         data: PathBuf,
         #[arg(long)]
         to: PathBuf,
+    },
+    /// Replace the database with a backup, after verifying it. Stop the server first; the current
+    /// database is kept beside it.
+    Restore {
+        #[arg(long, env = "TALLYSET_DATA", default_value = "tallyset-data")]
+        data: PathBuf,
+        #[arg(long)]
+        from: PathBuf,
     },
 }
 
@@ -251,10 +271,26 @@ enum SchemaCmd {
         #[arg(long, short)]
         message: String,
     },
+    /// What pushing a schema would mean: changes from the latest version, and whether each
+    /// environment's current document still satisfies it. Pushes nothing.
+    Check {
+        #[command(flatten)]
+        t: AppTarget,
+        file: PathBuf,
+        /// Exit 3 when the verdict is at least this, or a current document would be invalid.
+        #[arg(long, value_enum)]
+        fail_on: Option<FailOn>,
+    },
     List {
         #[command(flatten)]
         t: AppTarget,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum FailOn {
+    Review,
+    Breaking,
 }
 
 #[derive(Subcommand)]
@@ -266,6 +302,9 @@ enum ConfigCmd {
         file: PathBuf,
         #[arg(long)]
         schema_version: Option<i64>,
+        /// Also check against the schema versions this environment's running consumers declared.
+        #[arg(long, short, env = "TALLYSET_ENV")]
+        env: Option<String>,
     },
     /// Publish a document as the new version of an environment.
     Publish {
@@ -279,6 +318,27 @@ enum ConfigCmd {
         expect_seq: Option<i64>,
         #[arg(long)]
         schema_version: Option<i64>,
+        /// Publish even if running consumers declared a schema version the document does not satisfy.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Publish another environment's current configuration here; fields scoped to one environment
+    /// keep this environment's values.
+    Promote {
+        #[command(flatten)]
+        t: EnvTarget,
+        /// The environment to promote from.
+        #[arg(long)]
+        from: String,
+        #[arg(long, short, required_unless_present = "dry_run")]
+        message: Option<String>,
+        #[arg(long)]
+        expect_seq: Option<i64>,
+        #[arg(long)]
+        force: bool,
+        /// Show what would be published, and publish nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Version history of an environment.
     Versions {
@@ -443,8 +503,17 @@ fn run(cli: Cli) -> R<()> {
             }
             AdminCmd::Backup { data, to } => {
                 let db = tallyset_server::Db::open(&data).map_err(|e| e.to_string())?;
-                db.backup_to(&to).map_err(|e| e.to_string())?;
-                say(out, json!({"backup": to}), || format!("wrote {}", to.display()));
+                let sum = db.backup_to(&to).map_err(|e| e.to_string())?;
+                say(out, json!({"backup": to, "verified": true, "projects": sum.projects, "versions": sum.versions}), || {
+                    format!("wrote and verified {} ({} projects, {} versions)", to.display(), sum.projects, sum.versions)
+                });
+            }
+            AdminCmd::Restore { data, from } => {
+                let (sum, aside) = tallyset_server::db::restore(&data, &from).map_err(|e| Fail(1, e.to_string()))?;
+                say(out, json!({"restored": from, "previous": aside, "projects": sum.projects, "versions": sum.versions}), || {
+                    let kept = aside.map(|a| format!("; the previous database is {}", a.display())).unwrap_or_default();
+                    format!("restored {} ({} projects, {} versions){kept}", from.display(), sum.projects, sum.versions)
+                });
             }
         },
         Cmd::Login { username, name } => {
@@ -512,7 +581,26 @@ fn run(cli: Cli) -> R<()> {
                 SchemaCmd::Push { t, file, message } => {
                     let doc = read_doc(&file)?;
                     let v = c.send("POST", &format!("{}/schemas", t.path()), Some(json!({"schema": doc, "message": message})))?;
-                    show(out, &v, |v| format!("schema version {} ({})", v["version"], s(&v["hash"])));
+                    show(out, &v, |v| format!("schema version {} ({})\n{}", v["version"], s(&v["hash"]), impact(&v["impact"])));
+                }
+                SchemaCmd::Check { t, file, fail_on } => {
+                    let doc = read_doc(&file)?;
+                    let v = c.send("POST", &format!("{}/schemas/check", t.path()), Some(json!({"schema": doc})))?;
+                    show(out, &v, |v| match v["compared_to"].as_i64() {
+                        Some(n) => format!("compared with schema version {n}\n{}", impact(v)),
+                        None => format!("no schema yet\n{}", impact(v)),
+                    });
+                    let rank = |x: &str| ["compatible", "review", "breaking"].iter().position(|r| *r == x).unwrap_or(2);
+                    let invalid = v["environments"].as_array().into_iter().flatten().any(|e| e["valid"] == false);
+                    if let Some(f) = fail_on {
+                        let limit = match f {
+                            FailOn::Review => 1,
+                            FailOn::Breaking => 2,
+                        };
+                        if rank(&s(&v["verdict"])) >= limit || invalid {
+                            return Err(Fail(3, format!("the schema change is {}", s(&v["verdict"]))));
+                        }
+                    }
                 }
                 SchemaCmd::List { t } => {
                     let v = c.send("GET", &format!("{}/schemas", t.path()), None)?;
@@ -612,6 +700,9 @@ fn run(cli: Cli) -> R<()> {
                 }
             }
         }
+        Cmd::Doctor { project, app, data } => {
+            doctor::run(out, doctor::Target { server: cli.server.clone(), token: cli.token.clone(), project, app, data })?
+        }
         Cmd::Audit { project, limit } => {
             let path = match project {
                 Some(p) => format!("/api/v1/projects/{p}/audit?limit={limit}"),
@@ -626,13 +717,14 @@ fn run(cli: Cli) -> R<()> {
 
 fn config(out: Output, c: Client, cmd: ConfigCmd) -> R<()> {
     match cmd {
-        ConfigCmd::Validate { t, file, schema_version } => {
+        ConfigCmd::Validate { t, file, schema_version, env } => {
             let (content, format) = read_raw(&file)?;
             let v = c.send(
                 "POST",
                 &format!("{}/validate", t.path()),
-                Some(json!({"content": content, "format": format, "schema_version": schema_version})),
+                Some(json!({"content": content, "format": format, "schema_version": schema_version, "environment": env})),
             )?;
+            let incompatible = consumers_refusing(&v["consumer_checks"]);
             show(out, &v, |v| {
                 let mut text = if v["valid"] == true {
                     format!("valid against schema version {} ({})", v["schema_version"], s(&v["content_hash"]))
@@ -642,17 +734,55 @@ fn config(out: Output, c: Client, cmd: ConfigCmd) -> R<()> {
                 if v["report"]["warnings"].as_array().is_some_and(|w| !w.is_empty()) {
                     text.push_str(&format!("\nwarnings:\n{}", violations(&v["report"]["warnings"])));
                 }
+                if v["consumer_checks"].is_array() {
+                    text.push_str(&format!("\n{}", consumer_checks(&v["consumer_checks"])));
+                }
                 text
             });
             if v["valid"] != true {
                 return Err(Fail(3, "the document is invalid".into()));
             }
+            if incompatible {
+                return Err(Fail(3, "running consumers would refuse the document".into()));
+            }
         }
-        ConfigCmd::Publish { t, file, message, expect_seq, schema_version } => {
+        ConfigCmd::Publish { t, file, message, expect_seq, schema_version, force } => {
             let (content, format) = read_raw(&file)?;
-            let body = json!({"content": content, "format": format, "message": message, "expected_seq": expect_seq, "schema_version": schema_version});
+            let body = json!({"content": content, "format": format, "message": message, "expected_seq": expect_seq, "schema_version": schema_version, "force": force});
             let v = c.send("POST", &format!("{}/versions", t.path()), Some(body))?;
             show(out, &v, |v| format!("published {}@{} #{} ({})", t.a.app, t.env, v["seq"], s(&v["content_hash"])));
+        }
+        ConfigCmd::Promote { t, from, message, expect_seq, force, dry_run } => {
+            if dry_run {
+                let v = c.send("GET", &format!("{}/promote?from={from}", t.path()), None)?;
+                show(out, &v, |v| {
+                    let mut text = format!(
+                        "{from} #{} → {} (now #{}), schema version {}\n{}",
+                        v["from"]["seq"],
+                        t.env,
+                        s(&v["to"]["seq"]),
+                        v["schema_version"],
+                        if v["unchanged"] == true { "(no differences)".into() } else { changes(&v["changes"]) }
+                    );
+                    for (label, key) in [("kept from", "kept"), ("left out, not in", "left_out")] {
+                        if let Some(p) = v[key].as_array().filter(|a| !a.is_empty()) {
+                            text.push_str(&format!("\n{label} {}: {}", t.env, p.iter().map(s).collect::<Vec<_>>().join(", ")));
+                        }
+                    }
+                    if v["valid"] != true {
+                        text.push_str(&format!("\nINVALID:\n{}", violations(&v["report"]["violations"])));
+                    }
+                    text.push_str(&format!("\n{}", consumer_checks(&v["consumer_checks"])));
+                    text
+                });
+                if v["valid"] != true || consumers_refusing(&v["consumer_checks"]) {
+                    return Err(Fail(3, "the promotion would be refused".into()));
+                }
+            } else {
+                let body = json!({"from": from, "message": message, "expected_seq": expect_seq, "force": force});
+                let v = c.send("POST", &format!("{}/promote", t.path()), Some(body))?;
+                show(out, &v, |v| format!("published {}@{} #{} from {from} #{}", t.a.app, t.env, v["seq"], v["promoted_from"]["seq"]));
+            }
         }
         ConfigCmd::Versions { t, limit } => {
             let v = c.send("GET", &format!("{}/versions?limit={limit}", t.path()), None)?;
@@ -783,6 +913,9 @@ impl Client {
         if let Some(seq) = e["details"]["actual_seq"].as_i64() {
             msg.push_str(&format!(" — the environment is at #{seq}"));
         }
+        if e["details"]["consumer_checks"].is_array() {
+            msg.push_str(&format!("\n{}", consumer_checks(&e["details"]["consumer_checks"])));
+        }
         Err(Fail(code, msg))
     }
 
@@ -909,6 +1042,47 @@ fn violations(v: &Value) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn consumers_refusing(checks: &Value) -> bool {
+    checks.as_array().is_some_and(|a| a.iter().any(|c| c["compatible"] == false))
+}
+
+fn consumer_checks(checks: &Value) -> String {
+    let lines: Vec<String> = checks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let who = format!("{} running instance(s) built for schema version {}", c["consumers"], c["schema_version"]);
+            match c["compatible"].as_bool() {
+                Some(true) => format!("  ok   {who}"),
+                Some(false) => format!("  FAIL {who} would refuse it:\n{}", violations(&c["report"]["violations"]).replace("\n", "\n  ")),
+                None => format!("  ?    {who}: that schema version was never pushed"),
+            }
+        })
+        .collect();
+    if lines.is_empty() { "consumers: none declared a schema version".into() } else { format!("consumers:\n{}", lines.join("\n")) }
+}
+
+fn impact(v: &Value) -> String {
+    let mut out = vec![format!("verdict: {}", s(&v["verdict"]))];
+    for c in v["changes"].as_array().into_iter().flatten() {
+        out.push(format!("  {:<10} {}: {}", s(&c["verdict"]), s(&c["pointer"]), s(&c["message"])));
+    }
+    for e in v["environments"].as_array().into_iter().flatten() {
+        if e["valid"] == true {
+            out.push(format!("  {} #{}: still valid", s(&e["environment"]), e["seq"]));
+        } else {
+            out.push(format!(
+                "  {} #{}: INVALID under this schema\n{}",
+                s(&e["environment"]),
+                e["seq"],
+                violations(&e["report"]["violations"])
+            ));
+        }
+    }
+    out.join("\n")
 }
 
 fn changes(v: &Value) -> String {

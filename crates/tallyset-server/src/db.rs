@@ -40,6 +40,10 @@ impl From<rusqlite::Error> for DbError {
 impl Db {
     /// Open (creating if needed) `tallyset.db` in `dir`, and migrate it.
     pub fn open(dir: &Path) -> Result<Db, DbError> {
+        Self::open_with(dir, MIGRATIONS)
+    }
+
+    fn open_with(dir: &Path, migrations: &[&str]) -> Result<Db, DbError> {
         std::fs::create_dir_all(dir).map_err(|e| DbError(format!("cannot create {}: {e}", dir.display())))?;
         restrict_dir(dir);
         let path = dir.join("tallyset.db");
@@ -58,28 +62,30 @@ impl Db {
             )));
         }
         let db = Db { conn: Arc::new(Mutex::new(conn)), path };
-        db.migrate(existed)?;
+        db.migrate(existed, migrations)?;
         Ok(db)
     }
 
-    fn migrate(&self, existed: bool) -> Result<(), DbError> {
+    fn migrate(&self, existed: bool, migrations: &[&str]) -> Result<(), DbError> {
+        let target = migrations.len() as i64;
         let mut conn = self.conn.lock().expect("db mutex");
         let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if current > SCHEMA_VERSION {
+        if current > target {
             return Err(DbError(format!(
-                "the database is at schema {current}, newer than this binary supports ({SCHEMA_VERSION}); \
+                "the database is at schema {current}, newer than this binary supports ({target}); \
                  run a newer Tallyset or restore a backup"
             )));
         }
-        if current == SCHEMA_VERSION {
+        if current == target {
             return Ok(());
         }
         if existed && current > 0 {
             let backup = self.path.with_extension(format!("db.pre-migration-{current}"));
             conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()])?;
-            tracing::info!(backup = %backup.display(), from = current, to = SCHEMA_VERSION, "database backed up before migration");
+            tracing::info!(backup = %backup.display(), from = current, to = target, "database backed up before migration");
         }
-        for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+        // Each migration commits alone: a failure leaves the database at the last good version.
+        for (i, sql) in migrations.iter().enumerate().skip(current as usize) {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(sql).map_err(|e| DbError(format!("migration {} failed: {e}", i + 1)))?;
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
@@ -119,13 +125,102 @@ impl Db {
         f(&mut self.conn.lock().expect("db mutex"))
     }
 
-    /// A consistent copy of the database (SQLite `VACUUM INTO`).
-    pub fn backup_to(&self, dest: &Path) -> Result<(), DbError> {
+    /// A consistent copy of the database (SQLite `VACUUM INTO`), checked after writing.
+    pub fn backup_to(&self, dest: &Path) -> Result<Summary, DbError> {
         if dest.exists() {
             return Err(DbError(format!("{} already exists; refusing to overwrite it", dest.display())));
         }
         self.with(|c| c.execute("VACUUM INTO ?1", [dest.to_string_lossy()]))?;
-        Ok(())
+        verify(dest)
+    }
+}
+
+/// What a database file holds; returned once it passed a full integrity check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    pub schema_version: i64,
+    pub projects: i64,
+    pub versions: i64,
+    pub consumers: i64,
+    pub audit_events: i64,
+}
+
+/// Check a database file without changing it: full integrity check and a known schema version.
+pub fn verify(file: &Path) -> Result<Summary, DbError> {
+    let c = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|e| DbError(format!("cannot open {}: {e}", file.display())))?;
+    let check: String = c
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .map_err(|e| DbError(format!("{} is not a Tallyset database: {e}", file.display())))?;
+    if check != "ok" {
+        return Err(DbError(format!("{} failed its integrity check ({check})", file.display())));
+    }
+    let schema_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if !(1..=SCHEMA_VERSION).contains(&schema_version) {
+        return Err(DbError(format!("{} is at schema {schema_version}; this binary supports 1 to {SCHEMA_VERSION}", file.display())));
+    }
+    let count = |t: &str| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0));
+    Ok(Summary {
+        schema_version,
+        projects: count("projects")?,
+        versions: count("versions")?,
+        consumers: count("consumers")?,
+        audit_events: count("audit_events")?,
+    })
+}
+
+/// Exclusive use of a data directory: one server, or one restore, at a time. Released on drop.
+pub struct DataLock(#[allow(dead_code)] std::fs::File);
+
+pub fn lock(dir: &Path) -> Result<DataLock, DbError> {
+    std::fs::create_dir_all(dir).map_err(|e| DbError(format!("cannot create {}: {e}", dir.display())))?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("tallyset.lock"))
+        .map_err(|e| DbError(format!("cannot open the lock file in {}: {e}", dir.display())))?;
+    match file.try_lock() {
+        Ok(()) => Ok(DataLock(file)),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(DbError(format!("{} is in use by another Tallyset server or restore; stop it first", dir.display())))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(DbError(format!("cannot lock {}: {e}", dir.display()))),
+    }
+}
+
+/// Replace the database in `dir` with the backup `from`, after verifying it. The current database
+/// is kept beside it as `tallyset.before-restore-<time>.db`. The server must be stopped.
+pub fn restore(dir: &Path, from: &Path) -> Result<(Summary, Option<PathBuf>), DbError> {
+    let _lock = lock(dir)?;
+    verify(from)?;
+    let db = dir.join("tallyset.db");
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string();
+    let aside = dir.join(format!("tallyset.before-restore-{stamp}.db"));
+    let moved = db.exists();
+    // SQLite pairs a database with `<name>-wal` and `<name>-shm`: move all three together.
+    let pairs: Vec<(PathBuf, PathBuf)> = ["", "-wal", "-shm"]
+        .iter()
+        .map(|s| (PathBuf::from(format!("{}{s}", db.display())), PathBuf::from(format!("{}{s}", aside.display()))))
+        .filter(|(from, _)| from.exists())
+        .collect();
+    for (a, b) in &pairs {
+        std::fs::rename(a, b).map_err(|e| DbError(format!("cannot move {} aside: {e}", a.display())))?;
+    }
+    let result = std::fs::copy(from, &db)
+        .map_err(|e| DbError(format!("cannot copy {}: {e}", from.display())))
+        .and_then(|_| Db::open(dir))
+        .and_then(|_| verify(&db));
+    match result {
+        Ok(summary) => Ok((summary, moved.then_some(aside))),
+        Err(e) => {
+            // Put the previous database back.
+            let _ = std::fs::remove_file(&db);
+            for (a, b) in &pairs {
+                let _ = std::fs::rename(b, a);
+            }
+            Err(e)
+        }
     }
 }
 
@@ -195,5 +290,75 @@ mod tests {
         db.backup_to(&dest).unwrap();
         assert!(db.backup_to(&dest).is_err());
         Db::open(&dir.path().join("restored")).unwrap();
+    }
+
+    fn add_project(db: &Db, slug: &str) {
+        db.with(|c| c.execute("INSERT INTO projects (slug, name, created_at) VALUES (?1, ?1, 't')", [slug])).unwrap();
+    }
+
+    fn projects(db: &Db) -> Vec<String> {
+        db.with(|c| {
+            c.prepare("SELECT slug FROM projects ORDER BY slug").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        })
+    }
+
+    #[test]
+    fn upgrading_backs_up_first_and_keeps_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let v1 = Db::open_with(dir.path(), &MIGRATIONS[..1]).unwrap();
+        add_project(&v1, "kept");
+        drop(v1);
+        let next = [MIGRATIONS[0], "ALTER TABLE projects ADD COLUMN note TEXT;"];
+        let v2 = Db::open_with(dir.path(), &next).unwrap();
+        assert_eq!(projects(&v2), ["kept"]);
+        assert_eq!(v2.with(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))).unwrap(), 2);
+        v2.with(|c| c.execute("UPDATE projects SET note = 'x'", [])).unwrap();
+        let backup = dir.path().join("tallyset.db.pre-migration-1");
+        assert_eq!(verify(&backup).unwrap().projects, 1, "the backup is the database before migrating");
+    }
+
+    #[test]
+    fn a_failed_migration_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let v1 = Db::open_with(dir.path(), &MIGRATIONS[..1]).unwrap();
+        add_project(&v1, "kept");
+        drop(v1);
+        let broken = [MIGRATIONS[0], "ALTER TABLE projects ADD COLUMN note TEXT; SELECT * FROM no_such_table;"];
+        let err = Db::open_with(dir.path(), &broken).err().unwrap();
+        assert!(err.0.contains("migration 2 failed"), "{err}");
+        // Still schema 1, without the half-applied column, with its data, and openable.
+        let db = Db::open(dir.path()).unwrap();
+        assert_eq!(projects(&db), ["kept"]);
+        assert!(db.with(|c| c.execute("UPDATE projects SET note = 'x'", [])).is_err());
+        assert!(dir.path().join("tallyset.db.pre-migration-1").exists());
+    }
+
+    #[test]
+    fn restore_replaces_the_database_after_verifying_the_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let db = Db::open(&data).unwrap();
+        add_project(&db, "before");
+        let backup = dir.path().join("backup.db");
+        assert_eq!(db.backup_to(&backup).unwrap().projects, 1);
+        add_project(&db, "after");
+        drop(db);
+
+        // Refused while the directory is in use.
+        let held = lock(&data).unwrap();
+        assert!(restore(&data, &backup).unwrap_err().0.contains("in use"));
+        drop(held);
+
+        // Refused, and nothing changed, for a file that is not a sound backup.
+        let garbage = dir.path().join("garbage.db");
+        std::fs::write(&garbage, vec![7u8; 8192]).unwrap();
+        assert!(restore(&data, &garbage).is_err());
+        assert_eq!(projects(&Db::open(&data).unwrap()), ["after", "before"]);
+
+        let (summary, aside) = restore(&data, &backup).unwrap();
+        assert_eq!(summary.projects, 1);
+        assert_eq!(projects(&Db::open(&data).unwrap()), ["before"]);
+        let aside = aside.unwrap();
+        assert_eq!(verify(&aside).unwrap().projects, 2, "the replaced database is kept");
     }
 }

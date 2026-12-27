@@ -180,6 +180,24 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
 
+  /api/v1/server:
+    get:
+      tags: [session]
+      summary: Who is asking, and the server's version, settings and clock (for diagnostics)
+      responses:
+        "200":
+          description: Server information.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: string }
+                  database_schema: { type: integer }
+                  time: { type: string }
+                  stale_after_seconds: { type: integer }
+                  user: { type: object, properties: { username: { type: string }, is_admin: { type: boolean }, via: { type: string, enum: [session, api token] } } }
+        "401": { $ref: "#/components/responses/Error" }
   /api/v1/overview:
     get:
       tags: [projects]
@@ -445,10 +463,26 @@ paths:
             schema: { type: object, required: [schema, message], properties: { schema: { type: object }, message: { type: string } } }
       responses:
         "201":
-          description: Pushed.
+          description: "Pushed. `impact` explains the change from the previous version and checks every environment's current document against the new schema; it never blocks the push."
           content:
-            application/json: { schema: { type: object, properties: { version: { type: integer }, hash: { type: string } } } }
+            application/json: { schema: { type: object, properties: { version: { type: integer }, hash: { type: string }, impact: { $ref: "#/components/schemas/SchemaImpact" } } } }
         "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/apps/{a}/schemas/check:
+    post:
+      tags: [applications]
+      summary: What pushing this schema would mean, without pushing it
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [schema], properties: { schema: { type: object } } }
+      responses:
+        "200":
+          description: The impact, compared with the latest schema version (`compared_to`).
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/SchemaImpact" } }
         "422": { $ref: "#/components/responses/Error" }
   /api/v1/projects/{p}/apps/{a}/schemas/{n}:
     get:
@@ -456,7 +490,7 @@ paths:
       summary: One schema version, with its body
       parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { name: n, in: path, required: true, schema: { type: integer } }]
       responses:
-        "200": { description: Schema version (fields as in the list, plus `schema`). }
+        "200": { description: "Schema version: the fields of the list, `schema`, and `compatibility` with the previous version (`compared_to`, `verdict`, `changes`)." }
         "404": { $ref: "#/components/responses/Error" }
   /api/v1/projects/{p}/apps/{a}/validate:
     post:
@@ -470,7 +504,10 @@ paths:
             schema:
               allOf:
                 - { $ref: "#/components/schemas/DocumentInput" }
-                - { type: object, properties: { schema_version: { type: integer, description: "Default: the latest." } } }
+                - type: object
+                  properties:
+                    schema_version: { type: integer, description: "Default: the latest." }
+                    environment: { type: string, description: "Also check against the schema versions this environment's active consumers declared." }
       responses:
         "200":
           description: The verdict (also when invalid).
@@ -483,6 +520,7 @@ paths:
                   schema_version: { type: integer }
                   content_hash: { type: string }
                   report: { $ref: "#/components/schemas/Report" }
+                  consumer_checks: { type: array, items: { $ref: "#/components/schemas/ConsumerCheck" }, description: "With `environment` only." }
         "422": { description: The document does not parse (syntax, duplicate key, size or depth). }
   /api/v1/projects/{p}/apps/{a}/diff:
     get:
@@ -528,6 +566,9 @@ paths:
         content hash. With `expected_seq`, the publish is a compare-and-swap: it fails with 409
         `head_moved` if the environment is no longer at that version (0 = "nothing published yet").
         Publishing content identical to the current version fails with 409 `unchanged`.
+        The document is also validated against every schema version that the environment's active
+        consumers declared. If any would refuse it, the publish fails with 409 `incompatible_consumers`
+        (`details.consumer_checks`) unless `force` is true; a forced publish is recorded in the audit log.
       parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }]
       requestBody:
         required: true
@@ -542,9 +583,10 @@ paths:
                     message: { type: string, maxLength: 2000 }
                     expected_seq: { type: integer }
                     schema_version: { type: integer }
+                    force: { type: boolean, default: false }
       responses:
         "201":
-          description: Published.
+          description: "Published, with `consumer_checks`."
           content:
             application/json: { schema: { $ref: "#/components/schemas/Version" } }
         "403": { $ref: "#/components/responses/Error" }
@@ -583,6 +625,50 @@ paths:
           content:
             application/json: { schema: { $ref: "#/components/schemas/Version" } }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/apps/{a}/envs/{e}/promote:
+    get:
+      tags: [versions]
+      summary: Preview promoting another environment's current version into this one
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { $ref: "#/components/parameters/App" }
+        - { $ref: "#/components/parameters/Env" }
+        - { name: from, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The plan. Changes nothing.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Promotion" } }
+        "409": { description: "`nothing_to_promote`: the source environment has no version." }
+    post:
+      tags: [versions]
+      summary: Promote (maintainer; approver in a protected environment)
+      description: |
+        Publishes the source environment's current document here. Fields scoped to one environment
+        (`x-tallyset-scope: environment`) keep this environment's values, or are left out if it has
+        none. Validated with the source version's schema, checked against consumers like a publish,
+        and a compare-and-swap with `expected_seq`.
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from, message]
+              properties:
+                from: { type: string }
+                message: { type: string, maxLength: 2000 }
+                expected_seq: { type: integer }
+                force: { type: boolean, default: false }
+      responses:
+        "201":
+          description: "The new version (`promoted_from` set), with `consumer_checks`."
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Version" } }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { description: "The promoted document is invalid: `details` holds the plan." }
   /api/v1/projects/{p}/apps/{a}/envs/{e}/diff:
     get:
       tags: [versions]
@@ -902,6 +988,42 @@ components:
         kind: { type: string, enum: [added, removed, changed] }
         before: { description: "Absent when added; `<secret reference>` for secret fields." }
         after: { description: "Absent when removed; `<secret reference>` for secret fields." }
+    SchemaChange:
+      type: object
+      properties:
+        pointer: { type: string, description: "Pointer into the schema." }
+        verdict: { type: string, enum: [compatible, review, breaking] }
+        message: { type: string }
+    SchemaImpact:
+      type: object
+      properties:
+        verdict: { type: string, enum: [compatible, review, breaking], description: "breaking: some document valid under the previous version may be refused. review: the analysis cannot decide." }
+        changes: { type: array, items: { $ref: "#/components/schemas/SchemaChange" } }
+        environments:
+          type: array
+          items: { type: object, properties: { environment: { type: string }, seq: { type: integer }, valid: { type: boolean }, report: { $ref: "#/components/schemas/Report" } } }
+        compared_to: { type: [integer, "null"], description: "Check only: the schema version compared with." }
+    ConsumerCheck:
+      type: object
+      properties:
+        schema_version: { type: integer }
+        consumers: { type: integer, description: "Active consumers that declared this schema version." }
+        compatible: { type: [boolean, "null"], description: "Null when that schema version was never pushed." }
+        report: { $ref: "#/components/schemas/Report" }
+    Promotion:
+      type: object
+      properties:
+        from: { type: object, properties: { environment: { type: string }, seq: { type: integer } } }
+        to: { type: object, properties: { environment: { type: string }, seq: { type: [integer, "null"] } } }
+        schema_version: { type: integer }
+        content_hash: { type: string }
+        unchanged: { type: boolean }
+        kept: { type: array, items: { type: string }, description: "Environment-scoped fields that keep this environment's values." }
+        left_out: { type: array, items: { type: string }, description: "Environment-scoped fields of the source that this environment does not have." }
+        valid: { type: boolean }
+        report: { $ref: "#/components/schemas/Report" }
+        consumer_checks: { type: array, items: { $ref: "#/components/schemas/ConsumerCheck" } }
+        changes: { type: array, items: { $ref: "#/components/schemas/Change" } }
     Token:
       type: object
       properties:

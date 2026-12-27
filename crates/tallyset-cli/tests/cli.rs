@@ -45,10 +45,8 @@ fn ok(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
-#[test]
-fn operator_workflow_through_the_binary() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
+/// Bootstrap and serve `dir/data`, logging to `dir/server.log`; the server URL.
+fn serve(dir: &Path) -> (Running, String) {
     let data = dir.join("data");
     let boot = Command::new(BIN)
         .args(["admin", "bootstrap", "--data"])
@@ -58,9 +56,7 @@ fn operator_workflow_through_the_binary() {
         .output()
         .unwrap();
     ok(&boot);
-
     let port = free_port();
-    let server = format!("http://127.0.0.1:{port}");
     let child = Command::new(BIN)
         .args(["serve", "--listen", &format!("127.0.0.1:{port}"), "--data"])
         .arg(&data)
@@ -74,6 +70,15 @@ fn operator_workflow_through_the_binary() {
         assert!(started.elapsed() < Duration::from_secs(20), "server did not start");
         std::thread::sleep(Duration::from_millis(50));
     }
+    (guard, format!("http://127.0.0.1:{port}"))
+}
+
+#[test]
+fn operator_workflow_through_the_binary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let data = dir.join("data");
+    let (guard, server) = serve(dir);
 
     // Password login yields a token.
     let login = Command::new(BIN).args(["login", "-u", "admin", "--server", &server]).env("TALLYSET_PASSWORD", PASSWORD).output().unwrap();
@@ -141,6 +146,68 @@ fn operator_workflow_through_the_binary() {
     for needle in [PASSWORD, token.as_str(), ct.trim(), "plain-text-key", "secret://vault", "timeout_ms"] {
         assert!(!log.contains(needle), "the server log contains {needle:?}");
     }
+}
+
+#[test]
+fn schema_checks_compatibility_and_promotion_through_the_binary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (_guard, server) = serve(dir);
+    let admin =
+        ok(&Command::new(BIN).args(["login", "-u", "admin", "--server", &server]).env("TALLYSET_PASSWORD", PASSWORD).output().unwrap());
+    let token = admin.trim().to_string();
+    let run = |args: &[&str]| tallyset(dir, &server, &token, args);
+    let file = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+
+    ok(&run(&["project", "create", "shop"]));
+    ok(&run(&["app", "create", "checkout"]));
+    file(
+        "v1.yaml",
+        "type: object\nadditionalProperties: false\nproperties:\n  timeout_ms: {type: integer, maximum: 5000}\n  url: {type: string, x-tallyset-scope: environment}\n",
+    );
+    ok(&run(&["schema", "push", "v1.yaml", "-m", "first"]));
+    file("prod.json", r#"{"timeout_ms": 4000, "url": "https://prod"}"#);
+    file("staging.json", r#"{"timeout_ms": 900, "url": "https://staging"}"#);
+    ok(&run(&["config", "publish", "prod.json", "-e", "production", "-m", "p"]));
+    ok(&run(&["config", "publish", "staging.json", "-e", "staging", "-m", "s"]));
+
+    // A tighter maximum breaks production's current document: `--fail-on breaking` exits 3.
+    file(
+        "v2.yaml",
+        "type: object\nadditionalProperties: false\nproperties:\n  timeout_ms: {type: integer, maximum: 1000}\n  url: {type: string, x-tallyset-scope: environment}\n",
+    );
+    let check = run(&["schema", "check", "v2.yaml", "--fail-on", "breaking"]);
+    assert_eq!(check.status.code(), Some(3));
+    let text = String::from_utf8_lossy(&check.stdout);
+    assert!(text.contains("verdict: breaking") && text.contains("production #1: INVALID"), "{text}");
+    assert!(ok(&run(&["schema", "check", "v2.yaml"])).contains("staging #1: still valid"));
+
+    // A dry run shows the plan and publishes nothing; then promote.
+    let plan = ok(&run(&["config", "promote", "-e", "production", "--from", "staging", "--dry-run"]));
+    assert!(plan.contains("~ /timeout_ms: 4000 → 900") && plan.contains("kept from production: /url"), "{plan}");
+    let p = ok(&run(&["config", "promote", "-e", "production", "--from", "staging", "-m", "ship", "--expect-seq", "1"]));
+    assert!(p.contains("#2 from staging #1"), "{p}");
+    let shown: Value = serde_json::from_str(&ok(&run(&["config", "show", "-e", "production"]))).unwrap();
+    assert_eq!(shown, serde_json::json!({"timeout_ms": 900, "url": "https://prod"}));
+
+    // Diagnostics: healthy server, fleet summary, and the data directory in use by the server.
+    let data = dir.join("data");
+    let doc = ok(&run(&["doctor", "-p", "shop", "-a", "checkout", "--data", data.to_str().unwrap()]));
+    for want in [
+        "OK   reachable",
+        "OK   token        signed in as admin, administrator",
+        "production #2, no consumers",
+        "a server is using this directory",
+    ] {
+        assert!(doc.contains(want), "{want}\n{doc}");
+    }
+    let bad = tallyset(dir, &server, "tsp_wrong", &["doctor"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stdout).contains("FAIL token"));
+    // A second server on the same directory is refused.
+    let second = Command::new(BIN).args(["serve", "--listen", "127.0.0.1:0", "--data"]).arg(&data).output().unwrap();
+    assert_eq!(second.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&second.stderr).contains("in use"), "{}", String::from_utf8_lossy(&second.stderr));
 }
 
 #[test]
