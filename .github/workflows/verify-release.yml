@@ -1,0 +1,27 @@
+name: verify-release
+# Checks a published release on each platform it ships for, from the public download URLs:
+# checksum, archive contents, permissions, version, then a start, sign-in, stop and restart
+# (scripts/release-smoke.sh). Run it after every release; it changes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The published version to check, for example 4.0.0"
+        required: true
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Release smoke test
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: scripts/release-smoke.sh "$VERSION"
