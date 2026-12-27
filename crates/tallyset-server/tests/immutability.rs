@@ -24,3 +24,21 @@ fn immutable_tables_are_never_updated_or_deleted() {
     }
     assert!(offenders.is_empty(), "{offenders:?}");
 }
+
+#[test]
+fn the_database_refuses_to_rewrite_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = tallyset_server::db::Db::open(dir.path()).unwrap();
+    db.with(|c| {
+        c.execute("INSERT INTO audit_events (at, actor, action, target, details) VALUES ('t', 'a', 'x', 'y', '{}')", []).unwrap();
+        let update = c.execute("UPDATE audit_events SET actor = 'b'", []).unwrap_err().to_string();
+        assert!(update.contains("append-only"), "{update}");
+        let delete = c.execute("DELETE FROM audit_events", []).unwrap_err().to_string();
+        assert!(delete.contains("append-only"), "{delete}");
+        for table in ["versions", "schema_versions", "adoption_events"] {
+            let n: i64 =
+                c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1", [table], |r| r.get(0)).unwrap();
+            assert_eq!(n, 2, "{table}");
+        }
+    });
+}

@@ -65,10 +65,10 @@ fn operator_workflow_through_the_binary() {
         .args(["serve", "--listen", &format!("127.0.0.1:{port}"), "--data"])
         .arg(&data)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(dir.join("server.log")).unwrap())
         .spawn()
         .unwrap();
-    let _guard = Running(child);
+    let guard = Running(child);
     let started = Instant::now();
     while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
         assert!(started.elapsed() < Duration::from_secs(20), "server did not start");
@@ -96,6 +96,7 @@ fn operator_workflow_through_the_binary() {
     let out = String::from_utf8_lossy(&bad.stdout);
     assert!(out.contains("/timeout_ms") && out.contains("/api_key"), "{out}");
     assert!(!out.contains("plain-text-key"), "values are never echoed: {out}");
+    assert!(!String::from_utf8_lossy(&bad.stderr).contains("plain-text-key"));
 
     std::fs::write(dir.join("good.toml"), "timeout_ms = 500\napi_key = \"secret://vault/checkout/api\"\n").unwrap();
     ok(&run(&["config", "validate", "good.toml"]));
@@ -132,6 +133,14 @@ fn operator_workflow_through_the_binary() {
     // Backup while serving.
     ok(&Command::new(BIN).args(["admin", "backup", "--data"]).arg(&data).arg("--to").arg(dir.join("backup.db")).output().unwrap());
     assert!(dir.join("backup.db").metadata().unwrap().len() > 0);
+
+    // The server log holds requests, never credentials or configuration values.
+    drop(guard);
+    let log = std::fs::read_to_string(dir.join("server.log")).unwrap();
+    assert!(log.contains("\"status\":201"), "the log records requests: {log}");
+    for needle in [PASSWORD, token.as_str(), ct.trim(), "plain-text-key", "secret://vault", "timeout_ms"] {
+        assert!(!log.contains(needle), "the server log contains {needle:?}");
+    }
 }
 
 #[test]

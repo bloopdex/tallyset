@@ -1,0 +1,915 @@
+openapi: 3.1.0
+info:
+  title: Tallyset API
+  version: "1"
+  description: |
+    Two planes on one server:
+
+    - **Control plane** (`/api/v1`): people and automation. Authenticate with an API token
+      (`Authorization: Bearer tsp_…`) or a browser session (cookie `__Host-tallyset_session` plus the
+      `x-csrf-token` header on every state-changing request).
+    - **Distribution plane** (`/dist/v1`): running applications. Authenticate with a consumer token
+      (`Authorization: Bearer tsc_…`), scoped to one application in one environment.
+
+    Errors have the shape `{"error": {"code", "message", "details"?}}`. Codes used: `bad_request`,
+    `unauthorized`, `forbidden`, `not_found`, `invalid` (422), `rate_limited` (429), `internal`, and
+    for 409: `exists`, `unchanged`, `head_moved`, `no_schema`, `not_registered`, `hash_mismatch`,
+    `integrity`, `self_lockout`.
+
+    A user without access to a project gets 404 for it, not 403, so project names do not leak.
+    Validation messages never contain document values.
+  license:
+    name: Apache-2.0
+servers:
+  - url: https://tallyset.example.internal
+security:
+  - apiToken: []
+  - session: []
+tags:
+  - name: session
+  - name: users
+  - name: projects
+  - name: applications
+  - name: versions
+  - name: consumers
+  - name: tokens
+  - name: audit
+  - name: distribution
+  - name: operations
+
+paths:
+  /api/v1/session:
+    post:
+      tags: [session]
+      summary: Sign in
+      description: Sets the session cookie. Rate limited per user and address (10 per 5 minutes).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: Signed in.
+          headers:
+            Set-Cookie: { schema: { type: string }, description: "`__Host-tallyset_session`, HttpOnly, Secure, SameSite=Strict, 12 h" }
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Session" } }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [session]
+      summary: Who am I (and the CSRF token of the session)
+      responses:
+        "200":
+          description: The signed-in user.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Session" } }
+        "401": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [session]
+      summary: Sign out
+      responses:
+        "204": { description: Signed out; the cookie is cleared. }
+  /api/v1/session/password:
+    post:
+      tags: [session]
+      summary: Change your password (ends all your sessions)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current, new]
+              properties:
+                current: { type: string }
+                new: { type: string, minLength: 12, description: "12 characters to 1024 bytes" }
+      responses:
+        "204": { description: Changed. }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /api/v1/tokens:
+    get:
+      tags: [tokens]
+      summary: Your API tokens (never the token values)
+      responses:
+        "200":
+          description: Tokens.
+          content:
+            application/json: { schema: { type: object, properties: { tokens: { type: array, items: { $ref: "#/components/schemas/Token" } } } } }
+    post:
+      tags: [tokens]
+      summary: Create an API token; the value is returned once
+      requestBody: { $ref: "#/components/requestBodies/NewToken" }
+      responses:
+        "201": { $ref: "#/components/responses/CreatedToken" }
+  /api/v1/tokens/{id}:
+    delete:
+      tags: [tokens]
+      summary: Revoke one of your API tokens (administrators can revoke any)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "204": { description: Revoked. }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/v1/users:
+    get:
+      tags: [users]
+      summary: List users (administrators)
+      responses:
+        "200":
+          description: Users.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  users:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        username: { type: string }
+                        is_admin: { type: boolean }
+                        disabled: { type: boolean }
+                        created_at: { type: string, format: date-time }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [users]
+      summary: Create a user (administrators)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { $ref: "#/components/schemas/Slug" }
+                password: { type: string, minLength: 12 }
+                is_admin: { type: boolean, default: false }
+      responses:
+        "201": { description: Created. }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/users/{username}:
+    patch:
+      tags: [users]
+      summary: Disable, enable, promote or reset a user (administrators)
+      description: Disabling ends the user's sessions and revokes their API tokens. Administrators cannot disable or demote themselves.
+      parameters: [{ $ref: "#/components/parameters/Username" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                disabled: { type: boolean }
+                is_admin: { type: boolean }
+                password: { type: string, minLength: 12 }
+      responses:
+        "204": { description: Updated. }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /api/v1/overview:
+    get:
+      tags: [projects]
+      summary: Adoption of the current version for every application and environment you can see
+      responses:
+        "200":
+          description: Overview.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        slug: { type: string }
+                        name: { type: string }
+                        environments: { type: array, items: { type: string } }
+                        applications:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              slug: { type: string }
+                              environments:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    environment: { type: string }
+                                    protected: { type: boolean }
+                                    adoption: { $ref: "#/components/schemas/Adoption" }
+  /api/v1/audit:
+    get:
+      tags: [audit]
+      summary: All audit events (administrators)
+      parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Before" }]
+      responses:
+        "200": { $ref: "#/components/responses/AuditEvents" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /api/v1/projects:
+    get:
+      tags: [projects]
+      summary: Projects you can see, with your role
+      responses:
+        "200":
+          description: Projects.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        slug: { type: string }
+                        name: { type: string }
+                        created_at: { type: string, format: date-time }
+                        role: { $ref: "#/components/schemas/Role" }
+    post:
+      tags: [projects]
+      summary: Create a project (administrators)
+      description: Without `environments`, the project gets development, testing, staging and production; production is protected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug]
+              properties:
+                slug: { $ref: "#/components/schemas/Slug" }
+                name: { type: string, maxLength: 100 }
+                environments: { type: array, items: { $ref: "#/components/schemas/Slug" } }
+      responses:
+        "201": { description: Created. }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}:
+    get:
+      tags: [projects]
+      summary: A project, its environments and applications
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      responses:
+        "200":
+          description: Project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  slug: { type: string }
+                  name: { type: string }
+                  role: { $ref: "#/components/schemas/Role" }
+                  environments:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        slug: { type: string }
+                        name: { type: string }
+                        position: { type: integer }
+                        protected: { type: boolean }
+                  applications:
+                    type: array
+                    items: { type: object, properties: { slug: { type: string }, name: { type: string }, created_at: { type: string } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/members:
+    get:
+      tags: [projects]
+      summary: Members of a project
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      responses:
+        "200":
+          description: Members.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  members: { type: array, items: { type: object, properties: { username: { type: string }, role: { $ref: "#/components/schemas/Role" } } } }
+  /api/v1/projects/{p}/members/{username}:
+    put:
+      tags: [projects]
+      summary: Give a user a role in the project (owner)
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/Username" }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, required: [role], properties: { role: { $ref: "#/components/schemas/Role" } } } }
+      responses:
+        "204": { description: Set. }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [projects]
+      summary: Remove a member (owner)
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/Username" }]
+      responses:
+        "204": { description: Removed. }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/envs:
+    post:
+      tags: [projects]
+      summary: Add an environment (owner); it goes last in promotion order
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug]
+              properties:
+                slug: { $ref: "#/components/schemas/Slug" }
+                name: { type: string }
+                protected: { type: boolean, default: false }
+      responses:
+        "201": { description: Created. }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/envs/{e}:
+    patch:
+      tags: [projects]
+      summary: Protect or unprotect an environment (owner)
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/Env" }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, required: [protected], properties: { protected: { type: boolean } } } }
+      responses:
+        "204": { description: Updated. }
+  /api/v1/projects/{p}/apps:
+    post:
+      tags: [applications]
+      summary: Create an application (maintainer)
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object, required: [slug], properties: { slug: { $ref: "#/components/schemas/Slug" }, name: { type: string } } } }
+      responses:
+        "201": { description: Created. }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/audit:
+    get:
+      tags: [audit]
+      summary: Audit events of a project
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Before" }]
+      responses:
+        "200": { $ref: "#/components/responses/AuditEvents" }
+  /api/v1/projects/{p}/consumer-tokens/{id}:
+    delete:
+      tags: [tokens]
+      summary: Revoke a consumer token (maintainer)
+      parameters: [{ $ref: "#/components/parameters/Project" }, { name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "204": { description: Revoked. }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/v1/projects/{p}/apps/{a}:
+    get:
+      tags: [applications]
+      summary: An application with, per environment, the current version and its adoption
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }]
+      responses:
+        "200":
+          description: Application.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  slug: { type: string }
+                  name: { type: string }
+                  project: { type: string }
+                  role: { $ref: "#/components/schemas/Role" }
+                  latest_schema_version: { type: [integer, "null"] }
+                  environments:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        environment: { type: string }
+                        protected: { type: boolean }
+                        head: { oneOf: [{ $ref: "#/components/schemas/Version" }, { type: "null" }] }
+                        adoption: { $ref: "#/components/schemas/Adoption" }
+  /api/v1/projects/{p}/apps/{a}/schemas:
+    get:
+      tags: [applications]
+      summary: Schema versions, newest first
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }]
+      responses:
+        "200":
+          description: Schemas.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  schemas:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        version: { type: integer }
+                        hash: { type: string }
+                        author: { type: string }
+                        message: { type: string }
+                        created_at: { type: string }
+    post:
+      tags: [applications]
+      summary: Push a new schema version (maintainer)
+      description: "JSON Schema 2020-12. `$schema`, if present, must name 2020-12. `x-tallyset-secret: true` makes a string field accept only `secret://` references; `x-tallyset-scope` is `shared` or `environment`."
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [schema, message], properties: { schema: { type: object }, message: { type: string } } }
+      responses:
+        "201":
+          description: Pushed.
+          content:
+            application/json: { schema: { type: object, properties: { version: { type: integer }, hash: { type: string } } } }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/apps/{a}/schemas/{n}:
+    get:
+      tags: [applications]
+      summary: One schema version, with its body
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { name: n, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: Schema version (fields as in the list, plus `schema`). }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/apps/{a}/validate:
+    post:
+      tags: [versions]
+      summary: Validate a document without publishing it
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/DocumentInput" }
+                - { type: object, properties: { schema_version: { type: integer, description: "Default: the latest." } } }
+      responses:
+        "200":
+          description: The verdict (also when invalid).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean }
+                  schema_version: { type: integer }
+                  content_hash: { type: string }
+                  report: { $ref: "#/components/schemas/Report" }
+        "422": { description: The document does not parse (syntax, duplicate key, size or depth). }
+  /api/v1/projects/{p}/apps/{a}/diff:
+    get:
+      tags: [versions]
+      summary: Differences between the current versions of two environments
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { $ref: "#/components/parameters/App" }
+        - { name: from_env, in: query, required: true, schema: { type: string } }
+        - { name: to_env, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Changes; secret references are masked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  from: { type: object, properties: { environment: { type: string }, seq: { type: integer } } }
+                  to: { type: object, properties: { environment: { type: string }, seq: { type: integer } } }
+                  changes: { type: array, items: { $ref: "#/components/schemas/Change" } }
+
+  /api/v1/projects/{p}/apps/{a}/envs/{e}/versions:
+    get:
+      tags: [versions]
+      summary: Version history, newest first
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { $ref: "#/components/parameters/App" }
+        - { $ref: "#/components/parameters/Env" }
+        - { $ref: "#/components/parameters/Limit" }
+        - { name: before, in: query, description: "Versions with a lower seq (pagination).", schema: { type: integer } }
+      responses:
+        "200":
+          description: Versions.
+          content:
+            application/json: { schema: { type: object, properties: { versions: { type: array, items: { $ref: "#/components/schemas/Version" } } } } }
+    post:
+      tags: [versions]
+      summary: Publish a new version (maintainer; approver in a protected environment)
+      description: |
+        The document is parsed strictly, validated against the schema, and stored canonically with its
+        content hash. With `expected_seq`, the publish is a compare-and-swap: it fails with 409
+        `head_moved` if the environment is no longer at that version (0 = "nothing published yet").
+        Publishing content identical to the current version fails with 409 `unchanged`.
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/DocumentInput" }
+                - type: object
+                  required: [message]
+                  properties:
+                    message: { type: string, maxLength: 2000 }
+                    expected_seq: { type: integer }
+                    schema_version: { type: integer }
+      responses:
+        "201":
+          description: Published.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Version" } }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { description: "Invalid: `details` holds `schema_version` and the `report`." }
+  /api/v1/projects/{p}/apps/{a}/envs/{e}/versions/{seq}:
+    get:
+      tags: [versions]
+      summary: One version, with its document
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }, { name: seq, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200":
+          description: Version.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Version" } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/apps/{a}/envs/{e}/rollback:
+    post:
+      tags: [versions]
+      summary: Publish an earlier version's content again, as a new version
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to_seq, message]
+              properties:
+                to_seq: { type: integer }
+                message: { type: string }
+                expected_seq: { type: integer }
+      responses:
+        "201":
+          description: The new version (`rollback_of_seq` set).
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Version" } }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/apps/{a}/envs/{e}/diff:
+    get:
+      tags: [versions]
+      summary: Differences between two versions (default — the current one and its predecessor)
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { $ref: "#/components/parameters/App" }
+        - { $ref: "#/components/parameters/Env" }
+        - { name: from, in: query, schema: { type: integer } }
+        - { name: to, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: Changes; secret references are masked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  from_seq: { type: [integer, "null"] }
+                  to_seq: { type: integer }
+                  changes: { type: array, items: { $ref: "#/components/schemas/Change" } }
+  /api/v1/projects/{p}/apps/{a}/envs/{e}/consumers:
+    get:
+      tags: [consumers]
+      summary: Consumers and their adoption of the current version
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { $ref: "#/components/parameters/App" }
+        - { $ref: "#/components/parameters/Env" }
+        - { name: state, in: query, description: "An adoption state, or `stale`.", schema: { type: string } }
+      responses:
+        "200":
+          description: Consumers.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  head_seq: { type: [integer, "null"] }
+                  consumers: { type: array, items: { $ref: "#/components/schemas/Consumer" } }
+                  summary: { $ref: "#/components/schemas/Adoption" }
+  /api/v1/projects/{p}/apps/{a}/envs/{e}/consumers/{id}:
+    get:
+      tags: [consumers]
+      summary: One consumer, its adoption per version, and every report received
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }, { name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "Consumer, with `adoptions` (latest 50 versions) and `events` (latest 100 reports, including `duplicate` and `ignored` outcomes)." }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/apps/{a}/envs/{e}/tokens:
+    get:
+      tags: [tokens]
+      summary: Consumer tokens of this application and environment
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }]
+      responses:
+        "200":
+          description: Tokens.
+          content:
+            application/json: { schema: { type: object, properties: { tokens: { type: array, items: { $ref: "#/components/schemas/Token" } } } } }
+    post:
+      tags: [tokens]
+      summary: Create a consumer token (maintainer); the value is returned once
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }]
+      requestBody: { $ref: "#/components/requestBodies/NewToken" }
+      responses:
+        "201": { $ref: "#/components/responses/CreatedToken" }
+
+  /dist/v1/register:
+    post:
+      tags: [distribution]
+      summary: Register (or update) this instance; idempotent on `instance_id`
+      security: [{ consumerToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [instance_id]
+              properties:
+                instance_id: { type: string, minLength: 1, maxLength: 128 }
+                app_version: { type: string, maxLength: 128 }
+                schema_version: { type: integer, description: "The schema version this build was written against." }
+                labels: { type: object, additionalProperties: { type: string, maxLength: 128 }, maxProperties: 32 }
+      responses:
+        "200":
+          description: Registered.
+          content:
+            application/json:
+              schema: { type: object, properties: { consumer_id: { type: integer }, application: { type: string }, environment: { type: string } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /dist/v1/desired:
+    get:
+      tags: [distribution]
+      summary: The version this instance should run (long poll)
+      description: |
+        Level-triggered: returns 200 with the desired version as soon as it differs from `have`
+        (a version id), or 204 when it does not change within `wait` seconds. A rollback is a new
+        version id with old content; an SDK that already runs identical bytes skips re-applying them.
+      security: [{ consumerToken: [] }]
+      parameters:
+        - { name: instance, in: query, required: true, schema: { type: string } }
+        - { name: have, in: query, schema: { type: integer }, description: "The version id the instance holds." }
+        - { name: wait, in: query, schema: { type: integer, minimum: 0, maximum: 60, default: 0 } }
+      responses:
+        "200":
+          description: The desired version.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version_id: { type: integer }
+                  seq: { type: integer }
+                  content_hash: { type: string, description: "sha256 of the canonical document" }
+                  schema_version: { type: integer }
+                  document: { type: object }
+        "204": { description: Nothing to change (or nothing published). }
+        "409": { description: "`not_registered`: register first." }
+  /dist/v1/report:
+    post:
+      tags: [distribution]
+      summary: Report how far this instance got with a version
+      description: |
+        States move forward only: pending → delivered → applied → confirmed, or → rejected / failed
+        (terminal). Repeating a state is a `duplicate`; an earlier state after a later one is `ignored`.
+        Every report is kept in the consumer's report log. `content_hash` must match the version (409
+        `hash_mismatch` otherwise). `reason` is truncated to 2048 bytes.
+      security: [{ consumerToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [instance_id, version_id, content_hash, state]
+              properties:
+                instance_id: { type: string }
+                version_id: { type: integer }
+                content_hash: { type: string }
+                state: { $ref: "#/components/schemas/AdoptionState" }
+                reason: { type: string }
+      responses:
+        "200":
+          description: Accepted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  outcome: { type: string, enum: [recorded, duplicate, ignored] }
+                  state: { $ref: "#/components/schemas/AdoptionState" }
+        "404": { description: The version does not exist in this application and environment. }
+        "409": { description: "`hash_mismatch` or `not_registered`." }
+
+  /healthz:
+    get:
+      tags: [operations]
+      summary: Liveness
+      security: []
+      responses:
+        "200": { description: "`ok`" }
+  /readyz:
+    get:
+      tags: [operations]
+      summary: Readiness (the database answers)
+      security: []
+      responses:
+        "200": { description: "`ready`" }
+        "503": { description: Database unavailable. }
+  /metrics:
+    get:
+      tags: [operations]
+      summary: Prometheus metrics (administrators)
+      responses:
+        "200": { description: Prometheus text format. }
+        "403": { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    apiToken: { type: http, scheme: bearer, description: "`tsp_…` API token; acts as its user." }
+    consumerToken: { type: http, scheme: bearer, description: "`tsc_…` consumer token; one application in one environment." }
+    session: { type: apiKey, in: cookie, name: __Host-tallyset_session, description: "Browser session; send `x-csrf-token` on state-changing requests." }
+  parameters:
+    Project: { name: p, in: path, required: true, schema: { $ref: "#/components/schemas/Slug" } }
+    App: { name: a, in: path, required: true, schema: { $ref: "#/components/schemas/Slug" } }
+    Env: { name: e, in: path, required: true, schema: { $ref: "#/components/schemas/Slug" } }
+    Username: { name: username, in: path, required: true, schema: { type: string } }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1 } }
+    Before: { name: before, in: query, description: "Only items with a lower id (pagination).", schema: { type: integer } }
+  requestBodies:
+    NewToken:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              name: { type: string, maxLength: 100 }
+              expires_in_days: { type: integer, minimum: 1, maximum: 3650 }
+  responses:
+    Error:
+      description: An error.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                required: [code, message]
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  details: { type: object }
+    CreatedToken:
+      description: Created; `token` is shown only here.
+      content:
+        application/json: { schema: { type: object, properties: { id: { type: integer }, token: { type: string } } } }
+    AuditEvents:
+      description: Audit events, newest first.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              events:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: integer }
+                    at: { type: string, format: date-time }
+                    actor: { type: string, description: "`user:<name>`, `consumer-token:<id>` or `local-admin`" }
+                    action: { type: string }
+                    project: { type: [string, "null"] }
+                    target: { type: string }
+                    details: { type: object }
+  schemas:
+    Slug: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
+    Role: { type: string, enum: [viewer, maintainer, approver, owner] }
+    AdoptionState: { type: string, enum: [pending, delivered, applied, confirmed, rejected, failed] }
+    Session:
+      type: object
+      properties:
+        user: { type: object, properties: { username: { type: string }, is_admin: { type: boolean } } }
+        csrf: { type: [string, "null"] }
+    DocumentInput:
+      type: object
+      required: [content]
+      properties:
+        content: { type: string, description: "The document text (at most 1 MiB, nesting depth 64)." }
+        format: { type: string, enum: [json, yaml, toml], default: json }
+    Violation:
+      type: object
+      properties:
+        pointer: { type: string, description: "RFC 6901 JSON Pointer to the field" }
+        keyword: { type: string }
+        message: { type: string, description: "Built from the schema; never contains the document's value." }
+    Report:
+      type: object
+      properties:
+        violations: { type: array, items: { $ref: "#/components/schemas/Violation" } }
+        warnings: { type: array, items: { $ref: "#/components/schemas/Violation" } }
+    Version:
+      type: object
+      properties:
+        id: { type: integer }
+        seq: { type: integer, description: "1, 2, 3… per application and environment" }
+        content_hash: { type: string }
+        schema_version: { type: integer }
+        parent_seq: { type: [integer, "null"] }
+        rollback_of_seq: { type: [integer, "null"] }
+        promoted_from: { type: object, properties: { environment: { type: string }, seq: { type: integer } } }
+        author: { type: string }
+        message: { type: string }
+        warnings: { type: array, items: { $ref: "#/components/schemas/Violation" } }
+        created_at: { type: string, format: date-time }
+        is_head: { type: boolean }
+        document: { type: object, description: "Only when one version is requested." }
+    Adoption:
+      type: object
+      description: Consumers by adoption state of the current version. Stale consumers are counted only in `stale`.
+      properties:
+        head_seq: { type: [integer, "null"] }
+        consumers: { type: integer }
+        stale: { type: integer }
+        states:
+          type: object
+          properties:
+            pending: { type: integer }
+            delivered: { type: integer }
+            applied: { type: integer }
+            confirmed: { type: integer }
+            rejected: { type: integer }
+            failed: { type: integer }
+    Consumer:
+      type: object
+      properties:
+        id: { type: integer }
+        instance_id: { type: string }
+        app_version: { type: [string, "null"] }
+        schema_version: { type: [integer, "null"] }
+        labels: { type: object, additionalProperties: { type: string } }
+        first_seen: { type: string, format: date-time }
+        last_seen: { type: string, format: date-time }
+        running_seq: { type: [integer, "null"], description: "The newest version it reported applied or confirmed" }
+        head_state: { oneOf: [{ $ref: "#/components/schemas/AdoptionState" }, { type: "null" }] }
+        head_reason: { type: [string, "null"] }
+        head_updated_at: { type: [string, "null"] }
+        stale: { type: boolean }
+    Change:
+      type: object
+      properties:
+        pointer: { type: string }
+        kind: { type: string, enum: [added, removed, changed] }
+        before: { description: "Absent when added; `<secret reference>` for secret fields." }
+        after: { description: "Absent when removed; `<secret reference>` for secret fields." }
+    Token:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        prefix: { type: string, description: "First 12 characters, to recognise a token" }
+        created_by: { type: string }
+        created_at: { type: string }
+        expires_at: { type: [string, "null"] }
+        revoked_at: { type: [string, "null"] }
+        last_used_at: { type: [string, "null"] }

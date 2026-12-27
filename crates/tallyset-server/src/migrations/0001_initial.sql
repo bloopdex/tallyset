@@ -159,3 +159,13 @@ CREATE TABLE audit_events (
     details TEXT NOT NULL
 );
 CREATE INDEX audit_by_project ON audit_events (project_id, id);
+
+-- History is append-only, enforced by the database as well as by the code (tests/immutability.rs).
+CREATE TRIGGER versions_immutable_u BEFORE UPDATE ON versions BEGIN SELECT RAISE(ABORT, 'versions are immutable'); END;
+CREATE TRIGGER versions_immutable_d BEFORE DELETE ON versions BEGIN SELECT RAISE(ABORT, 'versions are immutable'); END;
+CREATE TRIGGER schema_versions_immutable_u BEFORE UPDATE ON schema_versions BEGIN SELECT RAISE(ABORT, 'schema versions are immutable'); END;
+CREATE TRIGGER schema_versions_immutable_d BEFORE DELETE ON schema_versions BEGIN SELECT RAISE(ABORT, 'schema versions are immutable'); END;
+CREATE TRIGGER audit_events_immutable_u BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+CREATE TRIGGER audit_events_immutable_d BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+CREATE TRIGGER adoption_events_immutable_u BEFORE UPDATE ON adoption_events BEGIN SELECT RAISE(ABORT, 'adoption history is append-only'); END;
+CREATE TRIGGER adoption_events_immutable_d BEFORE DELETE ON adoption_events BEGIN SELECT RAISE(ABORT, 'adoption history is append-only'); END;
