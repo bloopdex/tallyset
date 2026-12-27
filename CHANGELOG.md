@@ -5,6 +5,49 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-27
+
+Progressive delivery: a new version goes to a growing share of an environment's instances, each
+step held and checked, and stops itself (rolling everyone back, or pausing) when instances reject
+it, fail their health check, or go silent after taking it.
+
+### Upgrading from 2.x
+- **Database migration 2** adds the `rollouts` and `rollout_events` tables. It runs at start, in
+  one transaction, after the automatic `tallyset.db.pre-migration-1-<time>` backup. Existing data
+  is untouched (tested on a 2.x database). A 2.x server refuses the migrated database, so keep the
+  backup if you may need to go back.
+- **Publish, rollback and promote can be refused with `409 rollout_active`** while a rollout is
+  open in that environment (the CLI exits 4, as for other conflicts). Let the rollout complete or
+  abort it first. Nothing changes for environments without rollouts.
+- **SDKs need no change.** During a rollout, the distribution API answers each instance with the
+  version meant for it. The SDKs are unchanged from 2.0.0 and follow rollouts and rollbacks as
+  they are (tested with real watchers).
+- Embedders of the server library: `Settings` has a new field, `rollout_tick` (default 1 s).
+
+### Added
+- **Rollouts** ([ADR-008](https://github.com/bloopdex/tallyset/blob/main/docs/adr/008-progressive-delivery.md)):
+  steps of percentages (default 5, 25, 50, 100), a hold per step, a failure threshold with
+  automatic rollback or pause, a minimum of confirmations, label selectors (`ring=canary`,
+  `region=eu`), scheduled starts, pause, resume, advance and abort. Which instances take part is
+  deterministic per rollout and instance, and each step only adds instances. The current version
+  stays current until the last step completes; ending early publishes the starting content again
+  as a new version.
+- **Approvals.** In a protected environment, a rollout waits until an approver other than the
+  person who started it approves it; resume and advance need an approver. Maintainers can start
+  rollouts there.
+- `tallyset rollout start|list|status|approve|pause|resume|advance|abort`; `status --wait` exits 0
+  when the rollout completes and 1 when it is aborted, rolled back or paused, for pipelines.
+- `GET`/`POST …/envs/{env}/rollouts`, `GET …/rollouts/{id}` (with its history),
+  `POST …/rollouts/{id}/{approve|pause|resume|advance|abort}`.
+- Dashboard: a Rollouts tab with progress, health and actions, and "Roll out gradually" in the
+  Publish form.
+- Every rollout transition is recorded in an append-only history and the audit log
+  (`rollout.created`, `rollout.advanced`, `rollout.rolled_back`, …), with counts, never values.
+
+### Known limitations
+- One open rollout per application and environment.
+- No Prometheus metrics for rollouts yet; use the API, `rollout status` or the audit log.
+
 ## [2.0.0] - 2026-12-27
 
 Safer change: Tallyset now checks a configuration against the schema each running instance was
@@ -126,6 +169,7 @@ confirmed healthy, or rejected and why.
 - The TypeScript SDK is not yet on npm; build it from the release's source.
 - No container image yet.
 
-[Unreleased]: https://github.com/bloopdex/tallyset/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/bloopdex/tallyset/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/bloopdex/tallyset/compare/v2.0.0...v3.0.0
 [2.0.0]: https://github.com/bloopdex/tallyset/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/bloopdex/tallyset/releases/tag/v1.0.0

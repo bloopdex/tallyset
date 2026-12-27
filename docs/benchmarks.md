@@ -25,9 +25,30 @@ What it measures:
 5. **Consumer list**: the dashboard's query for all N consumers of one environment.
 6. **Publish with the fleet registered** (from v2.0.0): 50 publishes while all N + 1 consumers have
    declared a schema version, so each publish also validates the document against it.
+7. **Polls during a rollout** (from v3.0.0): measure 4 again with a rollout open at 50%, so each
+   answer is decided per instance (labels, selector, bucket).
 
 On Windows, wait two minutes between runs: each run opens thousands of client connections, and
 the ports stay in TIME_WAIT; a run started too soon fails with `AddrInUse` in the test client.
+
+## Results for v3.0.0
+
+Same machine and settings, N = 500, after the review fixes.
+
+| Measure | p50 ms | p95 ms | p99 ms | max ms | throughput |
+|---|---|---|---|---|---|
+| Publish (200 sequential) | 1.7 | 2.1 | 3.3 | 3.6 | |
+| Publish → delivered to all 500 waiting consumers | 41.4 | 76.5 | 80.2 | 81.8 | |
+| Adoption report (1,500 reports, 16 clients) | 20.1 | 23.9 | 26.8 | 33.4 | 769/s |
+| Immediate poll (1,600 requests, 16 clients) | 3.3 | 4.8 | 6.0 | 7.9 | 4,697/s |
+| Consumer list, 500 consumers | 7.3 | 7.9 | 8.0 | 8.0 | |
+| Publish with 501 consumers checked (50 sequential) | 2.3 | 2.5 | 2.8 | 2.8 | |
+| Immediate poll during a rollout (1,600 requests, 16 clients) | 3.3 | 4.9 | 5.9 | 8.2 | 4,704/s |
+
+- **A rollout costs polls nothing measurable**: the per-instance decision adds one small query and
+  a hash, within the noise (4,704/s with a rollout open, 4,697/s without). This is the measurement
+  ADR-008 asked for before considering server-sent events: long polling stays.
+- Every other measure is within the run-to-run spread recorded for v2.0.0 below.
 
 ## Results for v2.0.0
 

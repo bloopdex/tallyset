@@ -8,9 +8,10 @@ protocol; another language needs about 200 lines.
 
 1. **Register** the instance: `POST /dist/v1/register` with `instance_id` (stable per instance:
    host or pod name), the application's own version, the schema version it was built for, and
-   labels.
+   labels (rollouts can select instances by label, such as `ring=canary` or `region=eu`).
 2. **Long-poll** `GET /dist/v1/desired?instance=ID&have=VERSION_ID&wait=25`. The server answers
    200 with the version to run as soon as it differs from `have`, or 204 after `wait` seconds.
+   During a rollout, "the version to run" is decided per instance; the SDK needs nothing extra.
 3. For a new version, report `delivered`, then:
    - resolve `secret://provider/path` references **locally** (the server never sees secret values);
    - call the application's `apply`. If it fails, report `rejected` with the reason; the running
@@ -37,7 +38,7 @@ protocol; another language needs about 200 lines.
 
 ```toml
 [dependencies]
-tallyset-sdk = { git = "https://github.com/bloopdex/tallyset", tag = "v2.0.0" }
+tallyset-sdk = { git = "https://github.com/bloopdex/tallyset", tag = "v3.0.0" }
 ```
 
 ```rust

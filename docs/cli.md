@@ -60,6 +60,12 @@ tallyset config diff     -p P -a A -e E [--from SEQ] [--to SEQ]
 tallyset config compare  -p P -a A FROM_ENV TO_ENV
 tallyset config rollback -p P -a A -e E --to SEQ -m MESSAGE [--expect-seq N]
 
+tallyset rollout start -p P -a A -e E FILE -m MESSAGE [--steps 5,25,50,100] [--hold 5m] [--max-failure 5%]
+        [--min-confirmed N] [--on-failure rollback|pause] [--select KEY=VALUE]... [--start-at RFC3339] [--expect-seq N] [--force]
+tallyset rollout list   -p P -a A -e E
+tallyset rollout status -p P -a A -e E [ID] [--wait]
+tallyset rollout approve|pause|resume|advance|abort -p P -a A -e E ID
+
 tallyset status    -p P -a A                   # adoption of the current version, per environment
 tallyset consumers -p P -a A -e E [--state rejected|failed|stale|…]
 
@@ -111,6 +117,30 @@ document is validated against the schema version the source version was publishe
 was tested is what is promoted), and checked against running instances like `publish`.
 `--from-seq N` refuses if the source has moved on from the version the dry run showed;
 `--expect-seq N` does the same for the target.
+
+### Rollouts
+
+`rollout start` publishes a version to a growing share of an environment's instances instead of
+all at once ([ADR-008](adr/008-progressive-delivery.md)). Each step gives the new version to that
+percentage of the eligible instances (those whose labels match every `--select`); the rest keep
+the current version, which stays current until the last step succeeds. Which instances are chosen
+is fixed per rollout and instance, so a step only ever adds instances.
+
+A step advances by itself once it has been held for `--hold` and at least `--min-confirmed` of its
+instances confirmed the version. If more than `--max-failure` of them reject it or fail their
+health check, the rollout rolls back (everyone is told the starting content again, published as a
+new version) or, with `--on-failure pause`, pauses. An instance that took the new version and then stopped
+reporting without confirming it counts as failed. `--min-confirmed` counts confirmations across the
+rollout so far; each later step is gated by its hold, which gives its new instances time to fail. While a rollout is open, publish, rollback and
+promote in that environment are refused (exit 4).
+
+```sh
+tallyset rollout start -e production config.yaml -m "raise timeout" --steps 10,50,100 --hold 15m
+tallyset rollout status -e production --wait   # exit 0 when completed, 1 if aborted, rolled back or paused
+```
+
+In a protected environment, someone other than the person who started it approves it, and resume
+and advance need an approver. `advance` also resumes a paused rollout. `abort` ends a rollout and returns everyone to the starting content.
 
 ### `tallyset doctor`
 

@@ -45,7 +45,7 @@ describes what exists.
   and falls back when the running version reports `failed`.
 - **Audit events** record every change with actor, action, target and details (never values).
 
-Append-only tables (versions, schema versions, adoption events, audit events) are protected twice:
+Append-only tables (versions, schema versions, adoption events, rollout events, audit events) are protected twice:
 a test refuses any `UPDATE`/`DELETE` statement on them in the server's source, and database
 triggers abort such statements.
 
@@ -67,6 +67,20 @@ Two questions are answered before anything is stored ([ADR-002](adr/002-json-sch
 `promoted_from`. Fields marked `x-tallyset-scope: environment` keep the target's values, or are
 left out if the target has none. The result goes through the same validation, consumer checks and
 compare-and-swap as any publish.
+
+## Progressive delivery
+
+A rollout ([ADR-008](adr/008-progressive-delivery.md)) answers "what should this instance run" per
+instance while it is open: an instance is in the rollout when its labels match the selector and
+`SHA-256(rollout id ‖ instance id) mod 10000` is below the step's percentage (in hundredths), so the
+choice is stable and each step adds instances without removing any. The head stays the starting
+version until the last step completes; instances outside the rollout keep receiving it. A clock
+in the server (every second) evaluates open rollouts: start scheduled ones, advance a step held
+long enough with enough confirmations, and pause or roll back when the share of rejected or failed
+instances exceeds the limit. Ending a live rollout early publishes the starting content as a new
+version, because an instance's running version only moves forward. One rollout can be open per
+application and environment; publish, rollback and promote wait for it. Every transition is
+recorded in the append-only `rollout_events` table and the audit log.
 
 ## Distribution
 

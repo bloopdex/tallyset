@@ -14,7 +14,7 @@ Tallyset was called ConfigHub during research; the Phase 0 documents keep that n
 | Testing | [testing.md](testing.md) |
 | Benchmarks | [benchmarks.md](benchmarks.md) |
 | Releasing | [release.md](release.md) |
-| Decisions | [adr/](adr/) 001–007 |
+| Decisions | [adr/](adr/) 001–008 |
 | Roadmap | [roadmap.md](roadmap.md) |
 | Baseline at the start of implementation | [project/baseline.md](project/baseline.md) |
 | Improvement log | [project/improvement-log.md](project/improvement-log.md) |

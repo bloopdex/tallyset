@@ -4,6 +4,30 @@ After each milestone the work is reviewed: by a fresh reviewer who did not write
 the measurements, and against the mandate. Each finding is fixed before the release or deferred
 with a reason. Newest first.
 
+## v3.0.0: Progressive delivery (2026-12-27)
+
+**How it was reviewed**
+- An independent code review of everything new in v3 (the rollout model, clock, health,
+  authorization, the distribution change, CLI and dashboard), asked for wrong transitions, races
+  between the clock and operators, authorization holes, instances ending on the wrong version,
+  wake-ups, and leaks of values.
+- The benchmark, with a new measure: polls while a rollout is open.
+- Real SDK watchers through a rollout that rolls back, and the dashboard end to end with axe.
+
+| # | Finding | Source | Outcome |
+|---|---|---|---|
+| 1 | The rollout clock woke every long poll of an environment on every tick while a step was held, even when nothing changed. A held step would turn long polling into one-second polling. | Review | **Fixed.** Only starting, advancing, completing and ending wake instances; waiting and pausing do not. |
+| 2 | An instance that took the new version and then went silent dropped out of the health count after it went stale. A version that crashes the application on load would then advance on time alone, step after step. | Review | **Fixed.** Stale instances that reported on the new version stay counted, as failed unless they confirmed it. Test: `an_instance_that_goes_silent_after_taking_the_version_counts_as_failed`. ADR-008 amended. |
+| 3 | The dashboard hid the Publish tab from maintainers in protected environments, so they could not start a rollout there, though the server allows it (it waits for an approver). | Review | **Fixed.** Maintainers see the form with "Roll out gradually" fixed on. End-to-end test: a maintainer starts one, cannot approve it, an approver does. |
+| 4 | All due rollouts moved in one transaction, so one that could not move (an error ending it) stopped every rollout on the server, every second. | Review | **Fixed.** Each rollout moves in its own savepoint; a failure is logged and the others go on. Not covered by a test: no rollout can be made to fail this way through the API. |
+| 5 | Confirmations count across the rollout, so `min_confirmed` gates the first step and later steps are gated by their hold. | Review | **Accepted and documented** (ADR-008, `docs/cli.md`). With #2, instances added by a step that fail or go silent during its hold stop the rollout. |
+| 6 | `advance` on a paused rollout also resumes it. | Review | **Accepted and documented.** The operator chose to go on; the next tick applies the policy again. |
+| 7 | Finished rollouts showed today's fleet as their health, and listing 50 of them scanned the fleet 50 times every three seconds while the dashboard was open. | Review | **Fixed.** A finished rollout shows the health recorded when it ended; only open rollouts are counted. Same test as #2. |
+| 8 | A rollback during a rollout answered `unchanged` (the content matched) instead of `rollout_active`. | Integration test | **Fixed.** Publish, rollback and promote check for an open rollout first. |
+| 9 | The OpenAPI contract test did not scan the new rollout handlers. | Contract test | **Fixed**, and the three rollout operations are documented. |
+| 10 | Should delivery move to server-sent events for rollouts? | Benchmark | **No.** Polls with a rollout open: 4,704/s, against 4,697/s without (p50 3.3 ms both); fan-out unchanged. Long polling stays (ADR-003). |
+| 11 | No Prometheus metrics for rollouts. | Mandate audit | **Deferred to v4.0.0.** Rollout state is in the API, CLI (`status --wait`) and the audit log. |
+
 ## v2.0.0: Reliability (2026-12-27)
 
 **How it was reviewed**

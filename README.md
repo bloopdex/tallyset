@@ -39,6 +39,10 @@ failed to adopt it, and why.*
   publish, the document is checked against the schema each running instance was built for; if any
   would reject it, the publish is refused and names them. Promotion between environments keeps
   environment-specific values. `tallyset doctor` diagnoses a setup end to end.
+- **Progressive rollouts.** Give a version to 5%, then 25%, … of instances (optionally only those
+  with given labels), hold each step, and advance on confirmations; too many rejections or failed
+  health checks roll everyone back automatically. Pause, resume, advance, abort, scheduled starts,
+  and approval by a second person in protected environments.
 - **Access control.** Users with roles per project (viewer, maintainer, approver, owner); protected
   environments need an approver; scoped tokens for automation and for applications; audit log of
   every change.
@@ -90,7 +94,7 @@ security, testing, decisions (ADRs) and the roadmap.
 
 ## Status
 
-Current release: 2.0.0. Next: progressive rollouts (3.0.0). See [CHANGELOG.md](CHANGELOG.md) and
+Current release: 3.0.0. Next: hardening (4.0.0). See [CHANGELOG.md](CHANGELOG.md) and
 the [roadmap](docs/roadmap.md).
 
 ## License

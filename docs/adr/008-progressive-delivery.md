@@ -26,8 +26,11 @@ A **rollout** carries a version V of one application in one environment from the
   Ineligible instances keep B until the rollout completes.
 - **Steps.** A list of percentages ending at 100, for example `5,25,50,100`. A step advances
   automatically once its hold time has passed and it is healthy, or by hand (`advance`).
-- **Health of a step.** Over the instances that should have V now (*targeted*, active):
-  `failed` = rejected + failed for V. The step is **unhealthy** when `failed ≥ 1` and
+- **Health of a step.** Over the instances that should have V now (*targeted*: active, or
+  stale after reporting on V): `failed` = rejected + failed for V, plus instances that reported
+  on V and then went stale without confirming it (a version that crashes the application shows up
+  as silence). Confirmations count across the rollout so far, so `min_confirmed` gates the first
+  step; later steps are gated by their hold, during which new instances that fail or go silent count. The step is **unhealthy** when `failed ≥ 1` and
   `failed / targeted > max_failure_ratio`. It is **healthy** when it is not unhealthy and
   `confirmed ≥ min_confirmed`, or when there are no targeted instances. Unhealthy means the
   `on_failure` action runs at once, `pause` or `rollback`.
@@ -59,6 +62,9 @@ A **rollout** carries a version V of one application in one environment from the
 - An instance that restarts while it should have V, after failing V, applies V once more. Its
   cache holds B, so `have` is B again. The report is idempotent and the threshold counts each
   instance once.
-- Health counts only active instances. A step with no active instances advances on time alone,
-  and the status says so.
+- Health counts active instances, and stale ones that reported on V. A step whose instances never
+  reported on V advances on time alone, and the status says so. (Amended after review: at first
+  stale instances were left out, so a version that crashed its canaries advanced on time alone.)
+- `advance` on a paused rollout also resumes it: the operator chose to go on, and the next tick
+  applies the policy again.
 - One open rollout per environment. Queuing several is left out until someone needs it.

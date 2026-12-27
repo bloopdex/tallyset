@@ -39,6 +39,8 @@ directory is created 0700 on Unix).
 | Promotion overwriting environment-specific values (endpoints, credentials references) | Fields marked `x-tallyset-scope: environment` keep the target's values. | `promotion_carries_shared_fields_and_keeps_environment_ones`, `promotion_keeps_the_target_environment_values` |
 | Restoring a corrupt backup, or two processes writing one database | Backups are verified after writing and before restoring; the current database is kept aside and put back on failure; a lock file allows one process per data directory. | `restore_replaces_the_database_after_verifying_the_backup`, CLI test (second server refused) |
 | Diagnostics leaking secrets | `tallyset doctor` prints statuses, counts and identifiers, never tokens or document values. | `schema_checks_compatibility_and_promotion_through_the_binary` |
+| A bad version reaching every instance at once | Rollouts give it to a share of instances first and roll back or pause on their rejections and failed health checks; the clock acts without anyone watching. | `failures_roll_back_and_everyone_returns_to_the_baseline_content`, SDK `a_canary_rollout_that_is_rejected_rolls_everyone_back` |
+| A rollout bypassing protected-environment review | In a protected environment a rollout waits for approval by someone other than its creator; resume and advance need an approver; a rollout cannot change the head while publishing is blocked. | `protected_environments_need_someone_else_to_approve` |
 | Vulnerable dependency | `cargo deny` (advisories, licenses, sources) and `npm audit` in CI; Dependabot. | CI |
 
 ## Not covered
