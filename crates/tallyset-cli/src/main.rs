@@ -123,6 +123,12 @@ enum Cmd {
         project: Option<String>,
         #[arg(long, default_value_t = 50)]
         limit: u32,
+        /// Print every event, oldest first, as JSON Lines (one object per line) for archiving or a SIEM.
+        #[arg(long)]
+        export: bool,
+        /// With --export: only events after this id (the last one a previous export printed).
+        #[arg(long, requires = "export")]
+        after: Option<i64>,
     },
 }
 
@@ -184,6 +190,15 @@ enum AdminCmd {
         data: PathBuf,
         #[arg(long)]
         from: PathBuf,
+    },
+    /// Prune adoption history older than N days, and instances not seen since, through the server (an
+    /// administrator's token). Versions, schemas, rollouts and the audit log are never pruned.
+    Prune {
+        #[arg(long)]
+        older_than_days: u32,
+        /// Count what would go; change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -623,6 +638,20 @@ fn run(cli: Cli) -> R<()> {
                     format!("restored {} ({} projects, {} versions){kept}", from.display(), sum.projects, sum.versions)
                 });
             }
+            AdminCmd::Prune { older_than_days, dry_run } => {
+                let v =
+                    client()?.send("POST", "/api/v1/admin/prune", Some(json!({"older_than_days": older_than_days, "dry_run": dry_run})))?;
+                show(out, &v, |v| {
+                    let verb = if dry_run { "would remove" } else { "removed" };
+                    format!(
+                        "{verb} {} adoption events from before {}, {} instances not seen since, and {} expired sessions",
+                        v["adoption_events"],
+                        s(&v["cutoff"]),
+                        v["consumers"],
+                        v["expired_sessions"]
+                    )
+                });
+            }
         },
         Cmd::Login { username, name } => {
             let c = client()?;
@@ -812,16 +841,38 @@ fn run(cli: Cli) -> R<()> {
         Cmd::Doctor { project, app, data } => {
             doctor::run(out, doctor::Target { server: cli.server.clone(), token: cli.token.clone(), project, app, data })?
         }
-        Cmd::Audit { project, limit } => {
-            let path = match project {
-                Some(p) => format!("/api/v1/projects/{p}/audit?limit={limit}"),
-                None => format!("/api/v1/audit?limit={limit}"),
+        Cmd::Audit { project, limit, export, after } => {
+            let base = match project {
+                Some(p) => format!("/api/v1/projects/{p}/audit"),
+                None => "/api/v1/audit".to_string(),
             };
-            let v = client()?.send("GET", &path, None)?;
+            let c = client()?;
+            if export {
+                return export_audit(&c, &base, after.unwrap_or(0));
+            }
+            let v = c.send("GET", &format!("{base}?limit={limit}"), None)?;
             show(out, &v, |v| table(&v["events"], &[("AT", "at"), ("ACTOR", "actor"), ("ACTION", "action"), ("TARGET", "target")]));
         }
     }
     Ok(())
+}
+
+/// Page through the audit log oldest first and print each event as one JSON line.
+fn export_audit(c: &Client, base: &str, mut after: i64) -> R<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    loop {
+        let v = c.send("GET", &format!("{base}?after={after}&limit=1000"), None)?;
+        let events = v["events"].as_array().cloned().unwrap_or_default();
+        let Some(last) = events.last().and_then(|e| e["id"].as_i64()) else { return Ok(()) };
+        for e in &events {
+            // A closed pipe (`| head`) ends the export quietly.
+            if writeln!(out, "{e}").is_err() {
+                return Ok(());
+            }
+        }
+        after = last;
+    }
 }
 
 fn rollouts(out: Output, c: Client, cmd: RolloutCmd) -> R<()> {

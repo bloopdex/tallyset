@@ -78,6 +78,7 @@ tallyset token revoke-consumer -p P ID
 tallyset user create NAME [--admin]            # password from TALLYSET_PASSWORD or stdin
 tallyset user list | disable NAME | enable NAME
 tallyset audit [-p P] [--limit N]
+tallyset audit [-p P] --export [--after ID]         # every event, oldest first, as JSON Lines
 ```
 
 Documents are read as JSON, YAML or TOML by file extension (`.json`, `.yaml`/`.yml`, `.toml`).

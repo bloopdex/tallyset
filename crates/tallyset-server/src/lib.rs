@@ -13,6 +13,7 @@ pub mod error;
 pub mod limits;
 pub mod metrics;
 mod notify;
+pub mod retention;
 pub mod rollout;
 
 use axum::Router;
@@ -73,7 +74,7 @@ impl AppState {
 /// The full application: both planes, health and metrics, and the dashboard if `web_dir` is given.
 pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
     let mut app = Router::new()
-        .nest("/api/v1", api::router().merge(rollout::router()))
+        .nest("/api/v1", api::router().merge(rollout::router()).merge(retention::router()))
         .nest("/dist/v1", dist::router())
         .merge(metrics::router())
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));

@@ -237,10 +237,44 @@ paths:
     get:
       tags: [audit]
       summary: All audit events (administrators)
-      parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Before" }]
+      parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Before" }, { $ref: "#/components/parameters/After" }]
       responses:
         "200": { $ref: "#/components/responses/AuditEvents" }
         "403": { $ref: "#/components/responses/Error" }
+
+  /api/v1/admin/prune:
+    post:
+      tags: [operations]
+      summary: Prune old adoption history and long-gone instances (administrators; ADR-009)
+      description: >-
+        Deletes adoption events older than the cutoff, instances not seen since it (with their adoption
+        state), and expired sessions. Versions, schemas, rollouts and the audit log are never pruned. The run
+        is recorded and audited; the database refuses to delete adoption history newer than a recorded cutoff.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [older_than_days]
+              properties:
+                older_than_days: { type: integer, minimum: 31, maximum: 36500 }
+                dry_run: { type: boolean, default: false, description: "Count only." }
+      responses:
+        "200":
+          description: What was (or, in a dry run, would be) removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cutoff: { type: string, format: date-time }
+                  dry_run: { type: boolean }
+                  adoption_events: { type: integer }
+                  consumers: { type: integer }
+                  expired_sessions: { type: integer }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
 
   /api/v1/projects:
     get:
@@ -390,7 +424,7 @@ paths:
     get:
       tags: [audit]
       summary: Audit events of a project
-      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Before" }]
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Before" }, { $ref: "#/components/parameters/After" }]
       responses:
         "200": { $ref: "#/components/responses/AuditEvents" }
   /api/v1/projects/{p}/consumer-tokens/{id}:
@@ -950,6 +984,7 @@ components:
     Username: { name: username, in: path, required: true, schema: { type: string } }
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1 } }
     Before: { name: before, in: query, description: "Only items with a lower id (pagination).", schema: { type: integer } }
+    After: { name: after, in: query, description: "Only events with a higher id, oldest first: for exporting, resumable from the last id seen. Not with `before`.", schema: { type: integer } }
   requestBodies:
     NewToken:
       required: true

@@ -13,6 +13,26 @@ tar xzf tallyset-<version>-<target>.tar.gz    # Windows: unzip the .zip
 Each archive holds the `tallyset` binary and the dashboard (`web/`). To build from source:
 `cargo build --release -p tallyset-cli` and `cd web && npm ci && npm run build`.
 
+## Container
+
+The image `ghcr.io/bloopdex/tallyset` (from 4.0.0) holds the binary and the dashboard on a
+distroless base and runs as an unprivileged user (uid 65532). Data lives in the `/data` volume.
+
+```sh
+# Once: the first administrator (password from TALLYSET_PASSWORD).
+docker run --rm -e TALLYSET_PASSWORD -v tallyset:/data ghcr.io/bloopdex/tallyset:4.0.0 admin bootstrap
+# With TLS in the container:
+docker run -d --name tallyset -v tallyset:/data -v /etc/tallyset/tls:/tls:ro -p 8470:8470 \
+  -e TALLYSET_TLS_CERT=/tls/cert.pem -e TALLYSET_TLS_KEY=/tls/key.pem ghcr.io/bloopdex/tallyset:4.0.0
+# Or behind a TLS-terminating proxy on the same host or network:
+docker run -d --name tallyset -v tallyset:/data -p 127.0.0.1:8470:8470 \
+  ghcr.io/bloopdex/tallyset:4.0.0 serve --allow-plaintext
+```
+
+Without TLS or `--allow-plaintext` the container exits with an explanation rather than serve plain
+HTTP. Other commands run the same way (`docker exec tallyset tallyset admin backup --to
+/data/backup.db`). Probe `/healthz` for liveness and `/readyz` for readiness.
+
 ## First start
 
 ```sh
@@ -85,6 +105,31 @@ The database is one SQLite file, `tallyset.db`, in the data directory.
   `tallyset.lock`. A second server on the same directory exits with an error.
 - Before any schema migration, the server writes `tallyset.db.pre-migration-<N>-<time>` next to the
   database automatically.
+
+## Retention and audit export
+
+Adoption history grows with the fleet: three events per instance per version, and a consumer row
+for every instance name ever seen. Prune it on a schedule ([ADR-009](adr/009-retention.md)):
+
+```sh
+tallyset admin prune --older-than-days 90 --dry-run   # what would go
+tallyset admin prune --older-than-days 90
+```
+
+This removes adoption events older than 90 days, instances not seen for 90 days (with their
+per-version state) and expired sessions. Versions, schemas, rollouts and the audit log are never
+pruned. Each run is recorded and audited, and the database refuses to delete adoption history
+newer than a recorded cutoff. The minimum is 31 days. It needs an administrator's API token and a
+running server; schedule it with a systemd timer or cron.
+
+To keep the audit log somewhere else as well (a SIEM, object storage), export it incrementally as
+JSON Lines, oldest first, and remember the last id:
+
+```sh
+last=$(cat audit.last 2>/dev/null)
+tallyset audit --export --after "${last:-0}" >> audit.jsonl
+tail -n 1 audit.jsonl | jq .id > audit.last
+```
 
 ## Upgrades
 

@@ -132,6 +132,16 @@ fn operator_workflow_through_the_binary() {
     assert!(consumers.contains("current version: #3"), "{consumers}");
     let audit = ok(&run(&["audit"]));
     assert!(audit.contains("version.rolled_back"), "{audit}");
+    let export = ok(&run(&["audit", "--export"]));
+    let ids: Vec<i64> = export.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].as_i64().unwrap()).collect();
+    assert!(ids.len() > 5 && ids.windows(2).all(|w| w[0] < w[1]), "oldest first: {ids:?}");
+    assert_eq!(ok(&run(&["audit", "--export", "--after", &ids.last().unwrap().to_string()])), "");
+    for value in ["plain-text-key", "secret://vault", "timeout_ms"] {
+        assert!(!export.contains(value), "the audit export contains {value:?}");
+    }
+    let prune = ok(&run(&["admin", "prune", "--older-than-days", "90", "--dry-run"]));
+    assert!(prune.starts_with("would remove 0 adoption events from before "), "{prune}");
+    assert!(ok(&run(&["admin", "prune", "--older-than-days", "90"])).starts_with("removed 0 adoption events"));
 
     // No access: exit 5.
     assert_eq!(tallyset(dir, &server, "tsp_nope", &["project", "list"]).status.code(), Some(5));

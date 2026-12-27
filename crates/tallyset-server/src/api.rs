@@ -1782,20 +1782,41 @@ async fn revoke_consumer_token(State(st): State<AppState>, user: User, Path((p, 
 
 // ---------- audit & overview ----------
 
-fn audit_rows(c: &Connection, project: Option<i64>, q: &Page) -> rusqlite::Result<Vec<Value>> {
-    let mut s = c.prepare(
+#[derive(Deserialize)]
+struct AuditPage {
+    limit: Option<i64>,
+    /// Newest first, older than this id.
+    before: Option<i64>,
+    /// Oldest first, newer than this id: for exporting, resumable from the last id seen.
+    after: Option<i64>,
+}
+
+fn audit_rows(c: &Connection, project: Option<i64>, q: &AuditPage) -> ApiResult<Vec<Value>> {
+    let (filter, order, from) = match (q.after, q.before) {
+        (Some(_), Some(_)) => return Err(ApiError::invalid("give `after` or `before`, not both")),
+        (Some(after), None) => ("a.id > ?2", "ASC", after),
+        (None, before) => ("a.id < ?2", "DESC", before.unwrap_or(i64::MAX)),
+    };
+    // `filter` and `order` are the fixed strings above, never input.
+    let mut s = c.prepare(&format!(
         "SELECT a.id, a.at, a.actor, a.action, p.slug, a.target, a.details FROM audit_events a LEFT JOIN projects p ON p.id = a.project_id
-         WHERE (?1 IS NULL OR a.project_id = ?1) AND a.id < ?2 ORDER BY a.id DESC LIMIT ?3",
-    )?;
-    s.query_map(params![project, q.before.unwrap_or(i64::MAX), q.limit.unwrap_or(100).clamp(1, 1000)], |r| {
+         WHERE (?1 IS NULL OR a.project_id = ?1) AND {filter} ORDER BY a.id {order} LIMIT ?3"
+    ))?;
+    let rows = s.query_map(params![project, from, q.limit.unwrap_or(100).clamp(1, 1000)], |r| {
         Ok(json!({"id": r.get::<_, i64>(0)?, "at": r.get::<_, String>(1)?, "actor": r.get::<_, String>(2)?, "action": r.get::<_, String>(3)?,
                   "project": r.get::<_, Option<String>>(4)?, "target": r.get::<_, String>(5)?,
                   "details": serde_json::from_str::<Value>(&r.get::<_, String>(6)?).unwrap_or(Value::Null)}))
     })?
-    .collect()
+    .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
 }
 
-async fn audit_project(State(st): State<AppState>, user: User, Path(p): Path<String>, Query(q): Query<Page>) -> ApiResult<Json<Value>> {
+async fn audit_project(
+    State(st): State<AppState>,
+    user: User,
+    Path(p): Path<String>,
+    Query(q): Query<AuditPage>,
+) -> ApiResult<Json<Value>> {
     let v = st
         .db
         .call(move |c| -> ApiResult<Value> {
@@ -1806,7 +1827,7 @@ async fn audit_project(State(st): State<AppState>, user: User, Path(p): Path<Str
     Ok(Json(v))
 }
 
-async fn audit_all(State(st): State<AppState>, user: User, Query(q): Query<Page>) -> ApiResult<Json<Value>> {
+async fn audit_all(State(st): State<AppState>, user: User, Query(q): Query<AuditPage>) -> ApiResult<Json<Value>> {
     user.require_admin()?;
     let v = st.db.call(move |c| -> ApiResult<Value> { Ok(json!({ "events": audit_rows(c, None, &q)? })) }).await?;
     Ok(Json(v))

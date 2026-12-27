@@ -434,6 +434,20 @@ fn audit_records_who_did_what() {
         assert!(actions.contains(&want), "{actions:?}");
     }
     assert!(a.body["events"].as_array().unwrap().iter().all(|e| e["actor"] == "user:admin"));
+
+    // Export: oldest first after a cursor, in pages, resumable from the last id seen.
+    let ids = |r: &common::Resp| r.body["events"].as_array().unwrap().iter().map(|e| e["id"].as_i64().unwrap()).collect::<Vec<_>>();
+    let newest_first = ids(&a);
+    let mut exported = Vec::new();
+    let mut after = 0;
+    loop {
+        let page = ids(&s.get(&format!("/api/v1/projects/p/audit?after={after}&limit=2"), &s.admin));
+        let Some(&last) = page.last() else { break };
+        exported.extend(page);
+        after = last;
+    }
+    assert_eq!(exported, newest_first.into_iter().rev().collect::<Vec<_>>());
+    assert_eq!(s.get("/api/v1/audit?after=1&before=9", &s.admin).status, 422);
 }
 
 #[test]
