@@ -183,7 +183,8 @@ fn local(c: &mut Checks, dir: &std::path::Path) {
     }
     match tallyset_server::db::lock(dir) {
         Ok(_) => c.add(Status::Ok, "data lock", "no server is using this directory"),
-        Err(_) => c.add(Status::Ok, "data lock", "a server is using this directory"),
+        Err(e) if e.0.contains("in use") => c.add(Status::Ok, "data lock", "a server is using this directory"),
+        Err(e) => c.add(Status::Warn, "data lock", e.0),
     }
     let backups: Vec<String> = std::fs::read_dir(dir)
         .into_iter()

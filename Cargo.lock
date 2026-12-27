@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "tallyset-cli"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "clap",
  "jiff",
@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "tallyset-core"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "hex",
  "jsonschema",
@@ -2042,7 +2042,7 @@ dependencies = [
 
 [[package]]
 name = "tallyset-sdk"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "axum",
  "serde_json",
@@ -2055,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "tallyset-server"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "argon2",
  "axum",

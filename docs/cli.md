@@ -53,7 +53,7 @@ tallyset schema check -p P -a A FILE [--fail-on review|breaking]  # impact of a 
 
 tallyset config validate -p P -a A FILE [--schema-version N] [-e E]
 tallyset config publish  -p P -a A -e E FILE -m MESSAGE [--expect-seq N] [--schema-version N] [--force]
-tallyset config promote  -p P -a A -e E --from ENV (-m MESSAGE | --dry-run) [--expect-seq N] [--force]
+tallyset config promote  -p P -a A -e E --from ENV (-m MESSAGE | --dry-run) [--from-seq N] [--expect-seq N] [--force]
 tallyset config versions -p P -a A -e E [--limit N]
 tallyset config show     -p P -a A -e E [SEQ]
 tallyset config diff     -p P -a A -e E [--from SEQ] [--to SEQ]
@@ -104,9 +104,13 @@ anyway and the audit log records it as `forced_incompatible`.
 
 `config promote -e production --from staging --dry-run` shows the document production would get:
 the staging version, except fields the schema marks environment-scoped
-(`"x-tallyset-scope": "environment"`), which keep production's values. Without `--dry-run` it
-publishes that document as a new version recording where it came from. It follows the same
-validation, consumer checks and `--expect-seq` rules as `publish`.
+(`"x-tallyset-scope": "environment"`), which keep production's values. An array containing such a
+field is scoped as a whole, since positions do not match across environments. Without
+`--dry-run` it publishes that document as a new version recording where it came from. The
+document is validated against the schema version the source version was published with (what
+was tested is what is promoted), and checked against running instances like `publish`.
+`--from-seq N` refuses if the source has moved on from the version the dry run showed;
+`--expect-seq N` does the same for the target.
 
 ### `tallyset doctor`
 

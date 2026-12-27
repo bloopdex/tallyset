@@ -334,6 +334,9 @@ enum ConfigCmd {
         message: Option<String>,
         #[arg(long)]
         expect_seq: Option<i64>,
+        /// Fail unless the source environment is still at this version (the one a --dry-run showed).
+        #[arg(long)]
+        from_seq: Option<i64>,
         #[arg(long)]
         force: bool,
         /// Show what would be published, and publish nothing.
@@ -752,7 +755,7 @@ fn config(out: Output, c: Client, cmd: ConfigCmd) -> R<()> {
             let v = c.send("POST", &format!("{}/versions", t.path()), Some(body))?;
             show(out, &v, |v| format!("published {}@{} #{} ({})", t.a.app, t.env, v["seq"], s(&v["content_hash"])));
         }
-        ConfigCmd::Promote { t, from, message, expect_seq, force, dry_run } => {
+        ConfigCmd::Promote { t, from, message, expect_seq, from_seq, force, dry_run } => {
             if dry_run {
                 let v = c.send("GET", &format!("{}/promote?from={from}", t.path()), None)?;
                 show(out, &v, |v| {
@@ -779,7 +782,8 @@ fn config(out: Output, c: Client, cmd: ConfigCmd) -> R<()> {
                     return Err(Fail(3, "the promotion would be refused".into()));
                 }
             } else {
-                let body = json!({"from": from, "message": message, "expected_seq": expect_seq, "force": force});
+                let body =
+                    json!({"from": from, "message": message, "expected_seq": expect_seq, "expected_source_seq": from_seq, "force": force});
                 let v = c.send("POST", &format!("{}/promote", t.path()), Some(body))?;
                 show(out, &v, |v| format!("published {}@{} #{} from {from} #{}", t.a.app, t.env, v["seq"], v["promoted_from"]["seq"]));
             }

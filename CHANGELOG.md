@@ -5,6 +5,63 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-27
+
+Safer change: Tallyset now checks a configuration against the schema each running instance was
+built for before publishing it, explains what a schema change means, promotes versions between
+environments without overwriting environment-specific values, diagnoses itself, and restores
+verified backups.
+
+### Upgrading from 1.x
+- **Publishing can now be refused with `409 incompatible_consumers`** when running instances
+  declared a schema version the document does not satisfy. The response lists the schema versions,
+  violations and instance ids. Fix the document, or pass `force` (CLI `--force`); a forced publish
+  is audited. Scripts that treat any non-2xx as failure keep working. Scripts that retry on 409
+  should retry only on `error.code` `head_moved` (the compare-and-swap conflict); the CLI exits 4
+  for both.
+- **One process per data directory.** The server takes a lock file, `tallyset.lock`, in the data
+  directory; a second server on the same directory exits with an error.
+- **Rust 1.89** or later to build from source (was 1.88).
+- No database migration. Stored password hashes keep working (tested against hashes written by
+  1.x).
+
+### Added
+- **Schema compatibility.** Each schema change is classified compatible, review or breaking, with
+  an explanation per field, and every environment's current document is checked against it:
+  `tallyset schema check [--fail-on review|breaking]` for CI, `POST …/schemas/check`, the impact
+  in the response of a schema push, and live in the dashboard while editing a schema.
+- **Consumer checks.** Validation and publishing check the document against each schema version
+  active instances declared (`config validate -e`, `config publish`); the dashboard shows which
+  instances would refuse it and asks for confirmation to force.
+- **Promotion.** `tallyset config promote -e production --from staging [--dry-run]`, `GET`/`POST
+  …/envs/{env}/promote`, and a Promote tab in the dashboard. Fields marked `x-tallyset-scope:
+  environment` keep the target environment's values (an array containing one is kept whole);
+  versions record where they came from. A promotion can be pinned to the source version that was
+  reviewed (`--from-seq`, `expected_source_seq`); the dashboard always pins it.
+- **`tallyset doctor`**: transport, reachability, database, token, versions, clock skew, schema,
+  fleet health, and a local data directory (integrity, lock, leftover copies). Exits 1 on failure.
+- **Verified backup and restore.** `admin backup` runs a full integrity check on the copy and
+  prints what it holds. `tallyset admin restore --from FILE` verifies first, keeps the replaced
+  database aside, and rolls back on failure.
+- `GET /api/v1/server`: server version, database schema version, server time, the caller.
+- The TypeScript SDK loads with `require` as well as `import` (CommonJS applications, Jest), and
+  is attached to each release as an npm tarball.
+- An example integration in a NestJS service ([docs/examples/nestjs.md](https://github.com/bloopdex/tallyset/blob/main/docs/examples/nestjs.md)),
+  from dogfooding.
+
+### Changed
+- Dependencies: argon2 0.6, jiff 1, sha2 0.11, tower-http 0.7, getrandom 0.4.
+- The automatic backup before a migration is named `tallyset.db.pre-migration-<N>-<time>`, so a
+  retried migration keeps both copies.
+- CI builds the workspace on the declared minimum Rust version.
+
+### Known limitations
+- Compatibility analysis covers a profile of JSON Schema keywords; a change to anything else
+  (`$ref`/`$defs`, `allOf`, `anyOf`, `if`/`then`, …) is reported as *review*, never compatible.
+  The consumer check is exact whatever keywords are used.
+- Progressive rollouts and approvals are planned for 3.0.0.
+- One server process and one SQLite database; no single sign-on; no container image yet.
+
 ## [1.0.0] - 2026-12-27
 
 The first release: typed runtime configuration with per-instance adoption tracking. Tallyset
@@ -69,5 +126,6 @@ confirmed healthy, or rejected and why.
 - The TypeScript SDK is not yet on npm; build it from the release's source.
 - No container image yet.
 
-[Unreleased]: https://github.com/bloopdex/tallyset/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/bloopdex/tallyset/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/bloopdex/tallyset/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/bloopdex/tallyset/releases/tag/v1.0.0

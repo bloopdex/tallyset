@@ -108,7 +108,13 @@ fn promotion_carries_shared_fields_and_keeps_environment_ones() {
     let denied = s.post(base, &mia, json!({"from": "staging", "message": "ship"}));
     assert_eq!(denied.status, 403, "{}", denied.text);
 
-    let r = s.post(base, &s.admin, json!({"from": "staging", "message": "ship", "expected_seq": 1}));
+    // Pinned to the source version that was reviewed: staging has moved on from #0.
+    let moved = s.post(base, &s.admin, json!({"from": "staging", "message": "ship", "expected_source_seq": 0}));
+    assert_eq!(moved.status, 409, "{}", moved.text);
+    assert_eq!(moved.body["error"]["code"], "source_moved");
+    assert_eq!(moved.body["error"]["details"]["actual_source_seq"], 1);
+
+    let r = s.post(base, &s.admin, json!({"from": "staging", "message": "ship", "expected_seq": 1, "expected_source_seq": 1}));
     assert_eq!(r.status, 201, "{}", r.text);
     assert_eq!(r.body["promoted_from"]["environment"], "staging");
     let shown = s.get("/api/v1/projects/p/apps/web/envs/production/versions/2?document=true", &s.admin);
@@ -121,4 +127,17 @@ fn promotion_carries_shared_fields_and_keeps_environment_ones() {
     // From an environment with nothing published.
     let none = s.get("/api/v1/projects/p/apps/web/envs/staging/promote?from=development", &s.admin);
     assert_eq!(none.status, 409, "{}", none.text);
+
+    // Promotion validates against the source version's schema. Production keeps its own `url`, which
+    // predates a stricter rule: refused, and the error carries the report, not the values.
+    assert_eq!(s.publish("production", json!({"port": 8443, "mode": "fast", "url": "http://prod-insecure"}), None).status, 201);
+    let mut strict = schema();
+    strict["properties"]["url"] = json!({"type": "string", "x-tallyset-scope": "environment", "pattern": "^https://"});
+    assert_eq!(push_schema(&s, strict).status, 201);
+    assert_eq!(s.publish("staging", json!({"port": 9000, "mode": "fast", "url": "https://staging"}), None).status, 201);
+    let invalid = s.post(base, &s.admin, json!({"from": "staging", "message": "x"}));
+    assert_eq!(invalid.status, 422, "{}", invalid.text);
+    assert_eq!(invalid.body["error"]["details"]["report"]["violations"][0]["pointer"], "/url");
+    assert!(invalid.body["error"]["details"].get("changes").is_none());
+    assert!(!invalid.text.contains("prod-insecure") && !invalid.text.contains("9000"), "no values: {}", invalid.text);
 }

@@ -4,6 +4,33 @@ After each milestone the work is reviewed: by a fresh reviewer who did not write
 the measurements, and against the mandate. Each finding is fixed before the release or deferred
 with a reason. Newest first.
 
+## v2.0.0: Reliability (2026-12-27)
+
+**How it was reviewed**
+- Dogfooding: the TypeScript SDK integrated into an internal NestJS service and tested there
+  against a real server ([examples/nestjs.md](../examples/nestjs.md)).
+- An independent code review of everything new in v2 (compatibility, promotion, consumer checks,
+  restore, doctor, dashboard), asked specifically for leaks of environment-scoped values,
+  authorization gaps, races and data loss.
+- The benchmark, with a new measure for the consumer checks.
+
+| # | Finding | Source | Outcome |
+|---|---|---|---|
+| 1 | The SDK was ESM-only. Jest could not resolve it, and neither could `require` in a CommonJS application (NestJS). | Dogfooding | **Fixed.** A CommonJS build ships beside the ESM one. Test: `test/package.test.ts`, both entry points. |
+| 2 | A refused publish said how many instances would reject the document, not which. | Dogfooding | **Fixed.** Consumer checks name the instances (sorted, up to 20), in the API, CLI and dashboard. |
+| 3 | The SDK was not on npm and had no release artifact. | Dogfooding | **Fixed.** Releases attach it as an npm tarball. |
+| 4 | Promotion removed environment-scoped array elements in text order (`/hosts/10` before `/hosts/2`). With 11 or more elements, one of staging's values reached production unreported. | Review | **Fixed** at the root: array positions are not identities across environments, so an array containing a scoped field is scoped as a whole. Test: `promotion_treats_arrays_with_scoped_fields_as_scoped`. |
+| 5 | Promotion could replace production's scoped array elements with an empty array while reporting them kept. | Review | **Fixed** by #4. `kept` lists only what was actually set. Same test. |
+| 6 | An invalid promotion returned the full plan in the error, including before and after values. | Review | **Fixed.** The error carries the report, `kept` and `left_out`, no values. Test asserts no value appears. |
+| 7 | A promotion was not pinned to the source version that was reviewed. A publish to staging between preview and promote would ship an unreviewed version. | Review | **Fixed.** `expected_source_seq` returns 409 `source_moved`. The dashboard sends the previewed version; the CLI has `--from-seq`. Tests in the API and CLI suites. |
+| 8 | If moving the database aside failed half way (Windows sharing violation), restore left the directory without `tallyset.db`. The next start would create an empty database. | Review | **Fixed.** Partial moves are undone, and a failed attempt's `-wal` and `-shm` are removed. Test: `a_restore_that_cannot_move_the_database_aside_changes_nothing` (Windows). |
+| 9 | The pre-migration backup had a fixed name, so retrying a failed migration could not start. Restore's aside copy had a per-second name, which a second restore in the same second would overwrite. | Review | **Fixed.** Both names carry microseconds. Test: `a_failed_migration_changes_nothing` now retries. |
+| 10 | Switching the promotion source left the previous source's preview on screen, and the button sent the new one. | Review | **Fixed.** Only a preview of the selected source is shown and sent. |
+| 11 | `doctor` reported any lock error as "a server is using this directory". | Review | **Fixed.** Only "in use" means that; anything else is a warning with the error. |
+| 12 | The publish benchmark ran before any consumer had registered, so it would not have measured the new consumer check. | Self-review | **Fixed.** New measure: about 0.9 ms per publish for 501 instances. |
+| 13 | The roadmap promised "finer RBAC" in v2, but nothing in v2 needs it. | Mandate audit | **Deferred to v3.0.0**, where approvals and rollouts need per-environment permissions. Recorded in the roadmap. |
+| 14 | MSRV was declared but never checked. | Self-review | **Fixed.** A CI job builds on exactly 1.89. |
+
 ## v1.0.0: Core MVP (2026-12-27)
 
 **How it was reviewed**

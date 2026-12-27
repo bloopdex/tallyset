@@ -133,5 +133,17 @@ fn benchmark() {
         })
         .collect();
     println!("| Consumer list, {n} consumers (20 sequential) | {} |", percentiles(lat));
+
+    // 6. Publishing with the fleet registered: adds the check against the schema they declared.
+    let lat = (0..50i64)
+        .map(|i| {
+            let t = Instant::now();
+            let r = s.publish("production", json!({"port": 20_000 + i, "mode": "safe"}), None);
+            assert_eq!(r.status, 201, "{}", r.text);
+            assert_eq!(r.body["consumer_checks"][0]["consumers"], n as i64 + 1);
+            t.elapsed()
+        })
+        .collect();
+    println!("| Publish with {n} consumers checked (50 sequential) | {} |", percentiles(lat));
     println!("\nserver worker threads: {workers}; client: one new HTTP/1.1 connection per request");
 }

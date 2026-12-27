@@ -185,7 +185,9 @@ fn schema_checks_compatibility_and_promotion_through_the_binary() {
     // A dry run shows the plan and publishes nothing; then promote.
     let plan = ok(&run(&["config", "promote", "-e", "production", "--from", "staging", "--dry-run"]));
     assert!(plan.contains("~ /timeout_ms: 4000 → 900") && plan.contains("kept from production: /url"), "{plan}");
-    let p = ok(&run(&["config", "promote", "-e", "production", "--from", "staging", "-m", "ship", "--expect-seq", "1"]));
+    let stale = run(&["config", "promote", "-e", "production", "--from", "staging", "-m", "ship", "--from-seq", "7"]);
+    assert_eq!(stale.status.code(), Some(4), "the source moved on from #7");
+    let p = ok(&run(&["config", "promote", "-e", "production", "--from", "staging", "-m", "ship", "--expect-seq", "1", "--from-seq", "1"]));
     assert!(p.contains("#2 from staging #1"), "{p}");
     let shown: Value = serde_json::from_str(&ok(&run(&["config", "show", "-e", "production"]))).unwrap();
     assert_eq!(shown, serde_json::json!({"timeout_ms": 900, "url": "https://prod"}));

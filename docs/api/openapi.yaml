@@ -646,8 +646,9 @@ paths:
       description: |
         Publishes the source environment's current document here. Fields scoped to one environment
         (`x-tallyset-scope: environment`) keep this environment's values, or are left out if it has
-        none. Validated with the source version's schema, checked against consumers like a publish,
-        and a compare-and-swap with `expected_seq`.
+        none; an array containing such a field is scoped as a whole. Validated with the source
+        version's schema, checked against consumers like a publish, and a compare-and-swap with
+        `expected_seq` (this environment) and `expected_source_seq` (the source version reviewed).
       parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }]
       requestBody:
         required: true
@@ -660,6 +661,7 @@ paths:
                 from: { type: string }
                 message: { type: string, maxLength: 2000 }
                 expected_seq: { type: integer }
+                expected_source_seq: { type: integer, description: "Refuse with 409 `source_moved` unless the source is still at this version." }
                 force: { type: boolean, default: false }
       responses:
         "201":
@@ -667,8 +669,8 @@ paths:
           content:
             application/json: { schema: { $ref: "#/components/schemas/Version" } }
         "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "422": { description: "The promoted document is invalid: `details` holds the plan." }
+        "409": { description: "`head_moved`, `source_moved`, `unchanged`, `incompatible_consumers` or `nothing_to_promote`." }
+        "422": { description: "The promoted document is invalid: `details` holds `schema_version`, `report`, `kept` and `left_out` (no values)." }
   /api/v1/projects/{p}/apps/{a}/envs/{e}/diff:
     get:
       tags: [versions]

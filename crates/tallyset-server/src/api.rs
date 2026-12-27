@@ -1287,6 +1287,8 @@ struct PromoteBody {
     from: String,
     message: String,
     expected_seq: Option<i64>,
+    /// The source version that was reviewed: refuse if the source has moved on since.
+    expected_source_seq: Option<i64>,
     #[serde(default)]
     force: bool,
 }
@@ -1368,12 +1370,27 @@ async fn promote(
             let s = scope(c, &user, &p, &a, &e, Role::Viewer)?;
             require_publish(&s)?;
             let plan = plan_promotion(c, &s, &b.from, &e, stale)?;
+            let source_seq = plan.json["from"]["seq"].as_i64().unwrap_or(0);
+            if let Some(exp) = b.expected_source_seq.filter(|exp| *exp != source_seq) {
+                return Err(ApiError::conflict(
+                    "source_moved",
+                    format!("{} changed since you reviewed it; review the new version, then promote again", b.from),
+                )
+                .with_details(json!({"expected_source_seq": exp, "actual_source_seq": source_seq})));
+            }
             if plan.json["valid"] != true {
+                // Not `changes`: error bodies carry no document values.
+                let details = json!({
+                    "schema_version": plan.json["schema_version"],
+                    "report": plan.json["report"],
+                    "kept": plan.json["kept"],
+                    "left_out": plan.json["left_out"],
+                });
                 return Err(ApiError::invalid(format!(
                     "the promoted document does not satisfy schema version {}",
                     plan.json["schema_version"]
                 ))
-                .with_details(plan.json));
+                .with_details(details));
             }
             check_expected(&plan.target, b.expected_seq)?;
             if plan.json["unchanged"] == true {

@@ -150,18 +150,22 @@ export function Promote({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   if (sources.length === 0) return <p className="muted">No other environment has a version to promote.</p>;
-  const p = plan.data;
+  // Only a preview of the source now selected: switching sources must not leave the old one on screen.
+  const p = plan.data?.from.environment === from ? plan.data : undefined;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      await api("POST", `${base}/promote`, { from, message, expected_seq: head?.seq ?? 0, force });
+      await api("POST", `${base}/promote`, { from, message, expected_seq: head?.seq ?? 0, expected_source_seq: p?.from.seq, force });
       onPromoted();
     } catch (err) {
       if (err instanceof ApiError && err.code === "head_moved") {
         setError(`Someone published #${String(err.details?.actual_seq)} here in the meantime. Review the new preview, then promote again.`);
+        plan.reload();
+      } else if (err instanceof ApiError && err.code === "source_moved") {
+        setError(`${from} changed since this preview (now #${String(err.details?.actual_source_seq)}). Review the new preview, then promote again.`);
         plan.reload();
       } else setError(describe(err));
     } finally {

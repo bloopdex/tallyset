@@ -23,6 +23,32 @@ What it measures:
    client threads.
 4. **Immediate polls**: 1,600 polls that answer at once (a consumer catching up) from 16 threads.
 5. **Consumer list**: the dashboard's query for all N consumers of one environment.
+6. **Publish with the fleet registered** (from v2.0.0): 50 publishes while all N + 1 consumers have
+   declared a schema version, so each publish also validates the document against it.
+
+On Windows, wait two minutes between runs: each run opens thousands of client connections, and
+the ports stay in TIME_WAIT; a run started too soon fails with `AddrInUse` in the test client.
+
+## Results for v2.0.0
+
+Same machine and settings as v1.0.0 below, N = 500.
+
+| Measure | p50 ms | p95 ms | p99 ms | max ms | throughput |
+|---|---|---|---|---|---|
+| Publish (200 sequential) | 1.6 | 1.9 | 2.8 | 3.6 | |
+| Publish → delivered to all 500 waiting consumers | 46.8 | 74.5 | 79.1 | 79.8 | |
+| Adoption report (1,500 reports, 16 clients) | 17.4 | 22.1 | 25.4 | 30.0 | 883/s |
+| Immediate poll (1,600 requests, 16 clients) | 2.9 | 4.5 | 5.7 | 8.7 | 5,253/s |
+| Consumer list, 500 consumers | 7.2 | 7.7 | 8.0 | 8.0 | |
+| Publish with 501 consumers checked (50 sequential) | 2.5 | 3.1 | 3.2 | 3.2 | |
+
+- **Consumer checks cost about 0.9 ms per publish** with 501 instances declaring one schema version
+  (p50 2.5 ms against 1.6 ms): one grouped query and one validation per declared version, not per
+  instance.
+- **Run-to-run spread is wide** on a desktop. Over five runs that day, fan-out p50 ranged from 29.5
+  to 46.8 ms, and report throughput from 625/s to 913/s, the lower figures while other work ran on
+  the machine. The table is the run on an otherwise idle machine. No measure moved outside the
+  spread between v1.0.0 and v2.0.0, apart from the added consumer check.
 
 ## Results for v1.0.0
 

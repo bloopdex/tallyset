@@ -35,11 +35,16 @@ failed to adopt it, and why.*
   to the newest version. Delivery is at-least-once, and applying must be idempotent.
 - **Adoption tracking.** Reports are idempotent and monotonic (a late or duplicated report never
   moves an instance backwards) and carry the content hash, so an instance proves which bytes it holds.
+- **Safe change.** Each schema change is classified compatible, review or breaking. Before a
+  publish, the document is checked against the schema each running instance was built for; if any
+  would reject it, the publish is refused and names them. Promotion between environments keeps
+  environment-specific values. `tallyset doctor` diagnoses a setup end to end.
 - **Access control.** Users with roles per project (viewer, maintainer, approver, owner); protected
   environments need an approver; scoped tokens for automation and for applications; audit log of
   every change.
 - **One binary, one file.** Rust server with SQLite. A backup is taken automatically before any
-  schema migration, and `tallyset admin backup` copies a running database.
+  schema migration; `tallyset admin backup` copies a running database and verifies the copy, and
+  `tallyset admin restore` verifies before replacing anything.
 
 Out of scope, on purpose: feature flags and experiments, secret storage, building configuration
 from code (that is ConfigLang's job; Tallyset takes the JSON Schema it produces), and service
@@ -85,8 +90,8 @@ security, testing, decisions (ADRs) and the roadmap.
 
 ## Status
 
-Under active development toward v1.0.0. See [CHANGELOG.md](CHANGELOG.md) and the
-[roadmap](docs/roadmap.md).
+Current release: 2.0.0. Next: progressive rollouts (3.0.0). See [CHANGELOG.md](CHANGELOG.md) and
+the [roadmap](docs/roadmap.md).
 
 ## License
 

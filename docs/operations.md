@@ -82,7 +82,7 @@ The database is one SQLite file, `tallyset.db`, in the data directory.
   `tallyset.db`, or simply restore into a scratch directory.
 - Only one process uses a data directory at a time: the server and `admin restore` hold
   `tallyset.lock`. A second server on the same directory exits with an error.
-- Before any schema migration, the server writes `tallyset.db.pre-migration-<N>` next to the
+- Before any schema migration, the server writes `tallyset.db.pre-migration-<N>-<time>` next to the
   database automatically.
 
 ## Upgrades

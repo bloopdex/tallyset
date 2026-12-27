@@ -80,7 +80,9 @@ impl Db {
             return Ok(());
         }
         if existed && current > 0 {
-            let backup = self.path.with_extension(format!("db.pre-migration-{current}"));
+            // Timestamped, so a retry after a failed migration does not trip over the first attempt's copy.
+            let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S%.6fZ");
+            let backup = self.path.with_extension(format!("db.pre-migration-{current}-{stamp}"));
             conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()])?;
             tracing::info!(backup = %backup.display(), from = current, to = target, "database backed up before migration");
         }
@@ -195,7 +197,7 @@ pub fn restore(dir: &Path, from: &Path) -> Result<(Summary, Option<PathBuf>), Db
     let _lock = lock(dir)?;
     verify(from)?;
     let db = dir.join("tallyset.db");
-    let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string();
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S%.6fZ").to_string();
     let aside = dir.join(format!("tallyset.before-restore-{stamp}.db"));
     let moved = db.exists();
     // SQLite pairs a database with `<name>-wal` and `<name>-shm`: move all three together.
@@ -204,8 +206,14 @@ pub fn restore(dir: &Path, from: &Path) -> Result<(Summary, Option<PathBuf>), Db
         .map(|s| (PathBuf::from(format!("{}{s}", db.display())), PathBuf::from(format!("{}{s}", aside.display()))))
         .filter(|(from, _)| from.exists())
         .collect();
-    for (a, b) in &pairs {
-        std::fs::rename(a, b).map_err(|e| DbError(format!("cannot move {} aside: {e}", a.display())))?;
+    for (i, (a, b)) in pairs.iter().enumerate() {
+        if let Err(e) = std::fs::rename(a, b) {
+            // Put back what was already moved, so the directory is as it was.
+            for (a, b) in &pairs[..i] {
+                let _ = std::fs::rename(b, a);
+            }
+            return Err(DbError(format!("cannot move {} aside: {e}; nothing was changed", a.display())));
+        }
     }
     let result = std::fs::copy(from, &db)
         .map_err(|e| DbError(format!("cannot copy {}: {e}", from.display())))
@@ -214,8 +222,10 @@ pub fn restore(dir: &Path, from: &Path) -> Result<(Summary, Option<PathBuf>), Db
     match result {
         Ok(summary) => Ok((summary, moved.then_some(aside))),
         Err(e) => {
-            // Put the previous database back.
-            let _ = std::fs::remove_file(&db);
+            // Put the previous database back, without anything the failed attempt left beside it.
+            for s in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{s}", db.display()));
+            }
             for (a, b) in &pairs {
                 let _ = std::fs::rename(b, a);
             }
@@ -313,8 +323,8 @@ mod tests {
         assert_eq!(projects(&v2), ["kept"]);
         assert_eq!(v2.with(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))).unwrap(), 2);
         v2.with(|c| c.execute("UPDATE projects SET note = 'x'", [])).unwrap();
-        let backup = dir.path().join("tallyset.db.pre-migration-1");
-        assert_eq!(verify(&backup).unwrap().projects, 1, "the backup is the database before migrating");
+        let backup = &pre_migration(dir.path())[0];
+        assert_eq!(verify(backup).unwrap().projects, 1, "the backup is the database before migrating");
     }
 
     #[test]
@@ -330,7 +340,50 @@ mod tests {
         let db = Db::open(dir.path()).unwrap();
         assert_eq!(projects(&db), ["kept"]);
         assert!(db.with(|c| c.execute("UPDATE projects SET note = 'x'", [])).is_err());
-        assert!(dir.path().join("tallyset.db.pre-migration-1").exists());
+        assert_eq!(pre_migration(dir.path()).len(), 1);
+        drop(db);
+
+        // Retrying is not blocked by the first attempt's backup, and each attempt keeps its own.
+        let err = Db::open_with(dir.path(), &broken).err().unwrap();
+        assert!(err.0.contains("migration 2 failed"), "{err}");
+        assert_eq!(pre_migration(dir.path()).len(), 2);
+        let fixed = [MIGRATIONS[0], "ALTER TABLE projects ADD COLUMN note TEXT;"];
+        assert_eq!(projects(&Db::open_with(dir.path(), &fixed).unwrap()), ["kept"]);
+    }
+
+    // Windows refuses to rename a file another process holds open without delete sharing (an
+    // antivirus scan, a backup tool): restore must then leave the directory as it found it.
+    #[cfg(windows)]
+    #[test]
+    fn a_restore_that_cannot_move_the_database_aside_changes_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let db = Db::open(&data).unwrap();
+        add_project(&db, "kept");
+        let backup = dir.path().join("backup.db");
+        db.backup_to(&backup).unwrap();
+        drop(db);
+        std::fs::write(data.join("tallyset.db-wal"), b"").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(data.join("tallyset.db-wal")).unwrap();
+        let err = restore(&data, &backup).unwrap_err();
+        assert!(err.0.contains("nothing was changed"), "{err}");
+        drop(held);
+        let names: Vec<String> =
+            std::fs::read_dir(&data).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.contains(&"tallyset.db".to_string()), "{names:?}");
+        assert!(!names.iter().any(|n| n.contains("before-restore")), "{names:?}");
+    }
+
+    fn pre_migration(dir: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("tallyset.db.pre-migration-1-"))
+            .collect();
+        v.sort();
+        v
     }
 
     #[test]

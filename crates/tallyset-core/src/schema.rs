@@ -159,22 +159,29 @@ impl Schema {
     /// The document `source` becomes when promoted into an environment whose current document is
     /// `target`: everything from `source`, except fields scoped to one environment, which keep the
     /// target's values (or are left out when the target has none).
+    ///
+    /// Array positions are not identities across environments, so a scoped field inside an array
+    /// makes the whole array environment-scoped.
     pub fn promote(&self, source: &Value, target: Option<&Value>) -> Promotion {
         let mut document = source.clone();
-        let mut from_source = self.environment_pointers(source);
-        // Deepest and highest-indexed first, so removing one does not move another.
-        from_source.sort_by(|a, b| b.cmp(a));
-        for p in &from_source {
-            remove_at(&mut document, p);
+        let from_source = scope_roots(source, self.environment_pointers(source));
+        let mut roots = from_source.clone();
+        if let Some(t) = target {
+            roots.extend(scope_roots(t, self.environment_pointers(t)));
         }
-        let kept = target.map(|t| self.environment_pointers(t)).unwrap_or_default();
-        for p in &kept {
-            if let Some(v) = target.and_then(|t| t.pointer(p)) {
-                set_at(&mut document, p, v.clone());
+        roots.sort();
+        roots.dedup();
+        let mut kept = Vec::new();
+        for p in &roots {
+            remove_at(&mut document, p);
+            // The target's value wherever it has one, even an empty array.
+            if let Some(v) = target.and_then(|t| t.pointer(p))
+                && set_at(&mut document, p, v.clone())
+            {
+                kept.push(p.clone());
             }
         }
-        let mut left_out: Vec<String> = from_source.into_iter().filter(|p| !kept.contains(p)).collect();
-        left_out.sort();
+        let left_out: Vec<String> = from_source.into_iter().filter(|p| !kept.contains(p)).collect();
         Promotion { document, kept, left_out }
     }
 }
@@ -193,57 +200,66 @@ fn tokens(pointer: &str) -> Vec<String> {
     pointer.split('/').skip(1).map(|t| t.replace("~1", "/").replace("~0", "~")).collect()
 }
 
+/// Each pointer cut at its first array, sorted and deduplicated: the result has object keys only.
+fn scope_roots(doc: &Value, pointers: Vec<String>) -> Vec<String> {
+    let mut roots: Vec<String> = pointers
+        .iter()
+        .map(|p| {
+            let mut cur = doc;
+            let mut root = String::new();
+            for t in tokens(p) {
+                let Value::Object(m) = cur else { break };
+                let Some(next) = m.get(&t) else { break };
+                root = format!("{root}/{}", escape(&t));
+                cur = next;
+                if cur.is_array() {
+                    break;
+                }
+            }
+            root
+        })
+        .filter(|r| !r.is_empty())
+        .collect();
+    roots.sort();
+    roots.dedup();
+    // A root inside another root is covered by it.
+    let all = roots.clone();
+    roots.retain(|r| !all.iter().any(|o| o != r && r.starts_with(&format!("{o}/"))));
+    roots
+}
+
+/// Remove the object member at `pointer` (object keys only).
 fn remove_at(doc: &mut Value, pointer: &str) {
     let mut t = tokens(pointer);
     let Some(last) = t.pop() else { return };
     let mut cur = doc;
     for k in &t {
-        cur = match cur {
-            Value::Object(m) => match m.get_mut(k) {
-                Some(v) => v,
-                None => return,
-            },
-            Value::Array(a) => match k.parse::<usize>().ok().and_then(|i| a.get_mut(i)) {
-                Some(v) => v,
-                None => return,
-            },
+        match cur.get_mut(k.as_str()) {
+            Some(v) if v.is_object() => cur = v,
             _ => return,
-        };
-    }
-    match cur {
-        Value::Object(m) => _ = m.remove(&last),
-        Value::Array(a) => {
-            if let Some(i) = last.parse::<usize>().ok().filter(|i| *i < a.len()) {
-                a.remove(i);
-            }
         }
-        _ => {}
+    }
+    if let Value::Object(m) = cur {
+        m.remove(&last);
     }
 }
 
-/// Set the value at `pointer`, creating missing objects on the way; array positions must exist.
-fn set_at(doc: &mut Value, pointer: &str, value: Value) {
+/// Set the object member at `pointer`, creating missing objects on the way. False when the path
+/// crosses something that is not an object.
+fn set_at(doc: &mut Value, pointer: &str, value: Value) -> bool {
     let mut t = tokens(pointer);
-    let Some(last) = t.pop() else { return };
+    let Some(last) = t.pop() else { return false };
     let mut cur = doc;
     for k in &t {
-        cur = match cur {
-            Value::Object(m) => m.entry(k.clone()).or_insert_with(|| Value::Object(Map::new())),
-            Value::Array(a) => match k.parse::<usize>().ok().and_then(|i| a.get_mut(i)) {
-                Some(v) => v,
-                None => return,
-            },
-            _ => return,
-        };
+        let Value::Object(m) = cur else { return false };
+        cur = m.entry(k.clone()).or_insert_with(|| Value::Object(Map::new()));
     }
     match cur {
-        Value::Object(m) => _ = m.insert(last, value),
-        Value::Array(a) => {
-            if let Some(slot) = last.parse::<usize>().ok().and_then(|i| a.get_mut(i)) {
-                *slot = value;
-            }
+        Value::Object(m) => {
+            m.insert(last, value);
+            true
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -447,5 +463,35 @@ mod tests {
         let p = s.promote(&staging, None);
         assert_eq!(p.document, json!({"timeout": 900, "db": {"pool": 20}}));
         assert_eq!(p.left_out, vec!["/db/host", "/region", "/url"]);
+    }
+
+    #[test]
+    fn promotion_treats_arrays_with_scoped_fields_as_scoped() {
+        let s = Schema::compile(&json!({
+            "type": "object",
+            "properties": {
+                "hosts": {"type": "array", "items": {"type": "string", "x-tallyset-scope": "environment"}},
+                "routes": {"type": "array", "items": {"type": "object", "properties": {
+                    "path": {"type": "string"}, "upstream": {"type": "string", "x-tallyset-scope": "environment"}}}},
+                "a/b": {"type": "string", "x-tallyset-scope": "environment"},
+                "n": {"type": "integer"}
+            }
+        }))
+        .unwrap();
+        let hosts = |n: usize, env: &str| (0..n).map(|i| json!(format!("{env}-{i}"))).collect::<Vec<_>>();
+        // Eleven staging hosts (index 10 sorts before 2 as text), three in production.
+        let staging = json!({"hosts": hosts(11, "s"), "routes": [{"path": "/", "upstream": "s"}], "a/b": "s", "n": 2});
+        let production = json!({"hosts": hosts(3, "p"), "routes": [{"path": "/old", "upstream": "p"}, {"path": "/x", "upstream": "q"}], "a/b": "p", "n": 1});
+        let p = s.promote(&staging, Some(&production));
+        assert_eq!(p.document, json!({"hosts": hosts(3, "p"), "routes": production["routes"], "a/b": "p", "n": 2}));
+        assert_eq!(p.kept, vec!["/a~1b", "/hosts", "/routes"]);
+        assert!(p.left_out.is_empty());
+        // Nothing of staging's scoped arrays reaches an empty environment.
+        let p = s.promote(&staging, None);
+        assert_eq!(p.document, json!({"n": 2}));
+        assert_eq!(p.left_out, vec!["/a~1b", "/hosts", "/routes"]);
+        // Production has fewer hosts than staging, or none: still only production's.
+        let p = s.promote(&staging, Some(&json!({"hosts": [], "n": 1})));
+        assert_eq!(p.document["hosts"], json!([]));
     }
 }

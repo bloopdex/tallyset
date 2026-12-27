@@ -24,14 +24,16 @@ applied, confirmed, rejected or failed, and why, from both the CLI and the dashb
 ## Phase 3: Reliability → v2.0.0
 Promotion between environments (`x-tallyset-scope: environment` fields stay per environment);
 schema compatibility analysis and per-consumer compatibility checks before publish; missed-update
-recovery and adoption history views; diagnostics (`tallyset doctor`); Prometheus metrics; finer
-RBAC; online backup and verified restore; migration safety tests; dogfooding on a real consumer.
+recovery and adoption history views; diagnostics (`tallyset doctor`); Prometheus metrics; online
+backup and verified restore; migration safety tests; dogfooding on a real consumer. (Finer RBAC
+moved to Phase 4, where approvals need it.)
 **Acceptance:** a change is checked against the schemas its consumers declared before it is
 published, and the recovery paths are tested.
 
 ## Phase 4: Progressive delivery → v3.0.0
 Rollouts: consumer groups by labels, deterministic percentage buckets, scheduled starts, rollout
 status, failure thresholds with automatic pause or rollback, approvals, pause/resume, audit.
+Finer RBAC: who may approve, start or stop a rollout in which environment.
 Server-sent events only if measurements show long polling is the bottleneck.
 **Acceptance:** a change rolls out progressively with visible progress, and stops itself when
 instances reject or fail it.
