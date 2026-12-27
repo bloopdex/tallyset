@@ -38,7 +38,7 @@ protocol; another language needs about 200 lines.
 
 ```toml
 [dependencies]
-tallyset-sdk = { git = "https://github.com/bloopdex/tallyset", tag = "v4.0.0" }
+tallyset-sdk = { git = "https://github.com/bloopdex/tallyset", tag = "v4.0.1" }
 ```
 
 ```rust

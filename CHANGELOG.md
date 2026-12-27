@@ -5,6 +5,51 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-27
+
+A security patch, from a review of the released 4.0.0 code. Nothing critical or high was found.
+
+### Upgrading from 4.0.0
+- No migration; no change to the API, the CLI or the SDKs. Replace the binary or the image.
+- **A request must be answered within 90 seconds**, its body included; otherwise the server answers
+  `408 request_timeout` and closes the connection. Long polls (at most 60 s) are unaffected.
+- **An IPv6 client is rate limited as its /64**, not as one address. Clients sharing a /64 now share
+  the request limit and the login limits, as clients behind one IPv4 NAT already did.
+- Embedders of the server library: `Settings` has a new field, `request_deadline`; use
+  `..Settings::default()`.
+
+### Security
+- A client could hold a connection open indefinitely by sending its request body one byte at a
+  time; only headers had a time limit. A request, body included, now has 90 seconds.
+- An IPv6 client could use a new source address for every request and so escape the request limit
+  and both login limits (unlimited password guessing). IPv6 addresses now count per /64.
+- `--trusted-proxy` did not match a proxy seen as an IPv4-mapped address (`::ffff:10.0.0.2`) by a
+  dual-stack listener (`--listen [::]:8470`), so every client behind it shared one login limit.
+- On Unix a backup was briefly readable by other local users: `VACUUM INTO` created it with the
+  umask's permissions before it was restricted to the owner. It is now created 0600 before any byte
+  is written.
+- The CLI's warning about plain HTTP to a remote server was skipped for addresses such as
+  `http://127.0.0.1@example.com`; the host is now parsed.
+- Releases now carry signed build provenance for the archives, the SDK tarball and the container
+  image (`gh attestation verify <file> -R bloopdex/tallyset`).
+
+### Documentation
+- `docs/security.md` corrects three claims: the instance limit bounds live instances, not the rows a
+  stolen consumer token can add; consumer tokens are not revoked with the API token or the person
+  that created them; a restore checks a backup's integrity, not who wrote it. It also states that
+  the number of connections is not limited, with the reverse-proxy settings that limit it.
+- A [maintenance policy](https://github.com/bloopdex/tallyset/blob/main/docs/maintenance.md):
+  supported releases, patch-release criteria, compatibility, platforms, dependency updates, and a
+  checklist.
+- Private project names were removed from the Phase 0 documents and ADRs; their reasoning is
+  unchanged. ADR-001 is now `docs/adr/001-runtime-and-build-time-boundary.md`.
+
+### Testing
+- `tests/connections.rs` runs the production connection loop against idle, slow and stalled
+  clients, many idle connections, a long poll and a trusted proxy.
+- `scripts/release-smoke.sh` and the `verify-release` workflow check a published release on Linux,
+  macOS and Windows from its public downloads.
+
 ## [4.0.0] - 2026-12-27
 
 Hardening:
@@ -252,7 +297,8 @@ confirmed healthy, or rejected and why.
 - The TypeScript SDK is not yet on npm; build it from the release's source.
 - No container image yet.
 
-[Unreleased]: https://github.com/bloopdex/tallyset/compare/v4.0.0...HEAD
+[Unreleased]: https://github.com/bloopdex/tallyset/compare/v4.0.1...HEAD
+[4.0.1]: https://github.com/bloopdex/tallyset/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/bloopdex/tallyset/compare/v3.0.0...v4.0.0
 [3.0.0]: https://github.com/bloopdex/tallyset/compare/v2.0.0...v3.0.0
 [2.0.0]: https://github.com/bloopdex/tallyset/compare/v1.0.0...v2.0.0
