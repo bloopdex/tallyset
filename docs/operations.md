@@ -64,7 +64,8 @@ limit at the proxy instead.
 - `GET /healthz` answers `ok` while the process runs; `GET /readyz` checks the database.
 - `GET /metrics` (administrators; use an API token) serves Prometheus text: request, publish,
   validation, delivery and report counters, consumer and stale gauges, and consumers by adoption
-  state of their current version (`tallyset_head_adoption{state=…}`).
+  state of their current version (`tallyset_head_adoption{state=…}`), and rollouts by state
+  (`tallyset_rollouts{state=…}`: alert on `paused`, or on `rolled_back` rising).
 
 ## Backup and restore
 

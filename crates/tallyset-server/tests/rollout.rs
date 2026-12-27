@@ -270,4 +270,6 @@ fn an_instance_that_goes_silent_after_taking_the_version_counts_as_failed() {
     let h = status(&s, "staging", id)["health"].clone();
     assert_eq!((h["targeted"].as_i64(), h["failed"].as_i64(), h["active"].as_i64()), (Some(1), Some(1), Some(0)), "{h}");
     assert_eq!(head_seq(&s, "staging"), 3);
+    let metrics = s.get("/metrics", &s.admin).text;
+    assert!(metrics.contains("tallyset_rollouts{state=\"rolled_back\"} 1"), "{metrics}");
 }

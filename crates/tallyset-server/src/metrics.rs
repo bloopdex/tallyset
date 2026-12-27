@@ -38,7 +38,7 @@ async fn metrics(State(st): State<AppState>, user: User) -> ApiResult<impl IntoR
     let stale = st.settings.stale_after;
     let gauges = st
         .db
-        .call(move |c| -> rusqlite::Result<(i64, i64, i64, Vec<(String, i64)>)> {
+        .call(move |c| -> rusqlite::Result<(i64, i64, i64, Vec<(String, i64)>, Vec<(String, i64)>)> {
             let cutoff = crate::db::ago(stale);
             let consumers = c.query_row("SELECT COUNT(*) FROM consumers", [], |r| r.get(0))?;
             let stale = c.query_row("SELECT COUNT(*) FROM consumers WHERE last_seen < ?1", [cutoff], |r| r.get(0))?;
@@ -50,7 +50,9 @@ async fn metrics(State(st): State<AppState>, user: User) -> ApiResult<impl IntoR
                  LEFT JOIN adoptions a ON a.consumer_id = c.id AND a.version_id = h.version_id GROUP BY 1",
             )?;
             let by_state = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-            Ok((consumers, stale, versions, by_state))
+            let mut s = c.prepare("SELECT state, COUNT(*) FROM rollouts GROUP BY state")?;
+            let rollouts = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            Ok((consumers, stale, versions, by_state, rollouts))
         })
         .await?;
     let m = &st.metrics;
@@ -65,7 +67,7 @@ async fn metrics(State(st): State<AppState>, user: User) -> ApiResult<impl IntoR
     ] {
         let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} counter\n{name} {v}");
     }
-    let (consumers, stale, versions, by_state) = gauges;
+    let (consumers, stale, versions, by_state, rollouts) = gauges;
     let _ =
         writeln!(out, "# HELP tallyset_consumers Registered consumers\n# TYPE tallyset_consumers gauge\ntallyset_consumers {consumers}");
     let _ = writeln!(
@@ -79,6 +81,11 @@ async fn metrics(State(st): State<AppState>, user: User) -> ApiResult<impl IntoR
     );
     for (state, n) in by_state {
         let _ = writeln!(out, "tallyset_head_adoption{{state=\"{state}\"}} {n}");
+    }
+    let _ =
+        writeln!(out, "# HELP tallyset_rollouts Rollouts by state (open ones, and how ended ones ended)\n# TYPE tallyset_rollouts gauge");
+    for (state, n) in rollouts {
+        let _ = writeln!(out, "tallyset_rollouts{{state=\"{state}\"}} {n}");
     }
     Ok(([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], out))
 }

@@ -26,7 +26,7 @@ with a reason. Newest first.
 | 8 | A rollback during a rollout answered `unchanged` (the content matched) instead of `rollout_active`. | Integration test | **Fixed.** Publish, rollback and promote check for an open rollout first. |
 | 9 | The OpenAPI contract test did not scan the new rollout handlers. | Contract test | **Fixed**, and the three rollout operations are documented. |
 | 10 | Should delivery move to server-sent events for rollouts? | Benchmark | **No.** Polls with a rollout open: 4,704/s, against 4,697/s without (p50 3.3 ms both); fan-out unchanged. Long polling stays (ADR-003). |
-| 11 | No Prometheus metrics for rollouts. | Mandate audit | **Deferred to v4.0.0.** Rollout state is in the API, CLI (`status --wait`) and the audit log. |
+| 11 | No Prometheus metrics for rollouts. | Mandate audit | **Fixed.** `tallyset_rollouts{state=…}`; alert on `paused` or on `rolled_back` rising. Asserted in `an_instance_that_goes_silent_after_taking_the_version_counts_as_failed`. |
 
 ## v2.0.0: Reliability (2026-12-27)
 

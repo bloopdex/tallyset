@@ -43,10 +43,10 @@ it, fail their health check, or go silent after taking it.
   Publish form.
 - Every rollout transition is recorded in an append-only history and the audit log
   (`rollout.created`, `rollout.advanced`, `rollout.rolled_back`, …), with counts, never values.
+- Metric `tallyset_rollouts{state=…}`: open rollouts, and how ended ones ended.
 
 ### Known limitations
 - One open rollout per application and environment.
-- No Prometheus metrics for rollouts yet; use the API, `rollout status` or the audit log.
 
 ## [2.0.0] - 2026-12-27
 
