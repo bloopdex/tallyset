@@ -13,6 +13,7 @@ pub mod error;
 pub mod limits;
 pub mod metrics;
 mod notify;
+pub mod rollout;
 
 use axum::Router;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
@@ -38,11 +39,13 @@ pub struct Settings {
     pub stale_after: Duration,
     /// Requests per minute per client address; 0 disables the limit.
     pub rate_limit_per_minute: u32,
+    /// How often open rollouts are evaluated.
+    pub rollout_tick: Duration,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { stale_after: Duration::from_secs(150), rate_limit_per_minute: 6000 }
+        Settings { stale_after: Duration::from_secs(150), rate_limit_per_minute: 6000, rollout_tick: Duration::from_secs(1) }
     }
 }
 
@@ -70,7 +73,7 @@ impl AppState {
 /// The full application: both planes, health and metrics, and the dashboard if `web_dir` is given.
 pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
     let mut app = Router::new()
-        .nest("/api/v1", api::router())
+        .nest("/api/v1", api::router().merge(rollout::router()))
         .nest("/dist/v1", dist::router())
         .merge(metrics::router())
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
@@ -151,6 +154,7 @@ pub async fn serve(opts: ServeOptions) -> Result<(), String> {
     let _lock = db::lock(&opts.data_dir).map_err(|e| e.to_string())?;
     let db = Db::open(&opts.data_dir).map_err(|e| e.to_string())?;
     let state = AppState::new(db, opts.settings.clone());
+    tokio::spawn(rollout::clock(state.clone()));
     let app = router(state, opts.web_dir.clone());
     let listener = tokio::net::TcpListener::bind(opts.listen).await.map_err(|e| format!("cannot listen on {}: {e}", opts.listen))?;
     let scheme = if tls.is_some() { "https" } else { "http" };

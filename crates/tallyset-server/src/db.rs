@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Ordered migrations. Never edit a released entry; append a new one.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_initial.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_initial.sql"), include_str!("migrations/0002_rollouts.sql")];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -328,6 +328,19 @@ mod tests {
     }
 
     #[test]
+    fn a_schema_1_database_upgrades_to_rollouts_keeping_its_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Db::open_with(dir.path(), &MIGRATIONS[..1]).unwrap();
+        add_project(&old, "kept");
+        drop(old);
+        let db = Db::open(dir.path()).unwrap();
+        assert_eq!(projects(&db), ["kept"]);
+        assert_eq!(db.with(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))).unwrap(), SCHEMA_VERSION);
+        assert_eq!(db.with(|c| c.query_row("SELECT count(*) FROM rollouts", [], |r| r.get::<_, i64>(0))).unwrap(), 0);
+        assert_eq!(verify(&pre_migration(dir.path())[0]).unwrap().schema_version, 1);
+    }
+
+    #[test]
     fn a_failed_migration_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let v1 = Db::open_with(dir.path(), &MIGRATIONS[..1]).unwrap();
@@ -337,7 +350,7 @@ mod tests {
         let err = Db::open_with(dir.path(), &broken).err().unwrap();
         assert!(err.0.contains("migration 2 failed"), "{err}");
         // Still schema 1, without the half-applied column, with its data, and openable.
-        let db = Db::open(dir.path()).unwrap();
+        let db = Db::open_with(dir.path(), &MIGRATIONS[..1]).unwrap();
         assert_eq!(projects(&db), ["kept"]);
         assert!(db.with(|c| c.execute("UPDATE projects SET note = 'x'", [])).is_err());
         assert_eq!(pre_migration(dir.path()).len(), 1);

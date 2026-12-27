@@ -145,5 +145,30 @@ fn benchmark() {
         })
         .collect();
     println!("| Publish with {n} consumers checked (50 sequential) | {} |", percentiles(lat));
+    // 7. The same immediate polls while a rollout is open: each answer is decided per instance.
+    let r = s.post(
+        "/api/v1/projects/p/apps/web/envs/production/rollouts",
+        &s.admin,
+        json!({"content": json!({"port": 7, "mode": "fast"}).to_string(), "message": "bench", "steps": [50, 100], "hold_seconds": 3600}),
+    );
+    assert_eq!(r.status, 201, "{}", r.text);
+    let t = Instant::now();
+    let lat: Vec<Duration> = parallel(16, {
+        let (s, token) = (s.clone(), token.clone());
+        move |w| {
+            (0..100)
+                .map(|_| {
+                    let t = Instant::now();
+                    assert_eq!(s.desired(&token, &format!("i-{w}"), None, 0).status, 200);
+                    t.elapsed()
+                })
+                .collect::<Vec<_>>()
+        }
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let rate = lat.len() as f64 / t.elapsed().as_secs_f64();
+    println!("| Desired during a rollout (1600 requests, 16 clients; {rate:.0}/s) | {} |", percentiles(lat));
     println!("\nserver worker threads: {workers}; client: one new HTTP/1.1 connection per request");
 }

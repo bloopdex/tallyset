@@ -67,7 +67,7 @@ pub fn check_slug(s: &str) -> ApiResult<()> {
     if ok { Ok(()) } else { Err(ApiError::invalid(format!("`{s}` is not a valid slug (a-z, 0-9, '-', up to 63 characters)"))) }
 }
 
-fn check_text(field: &str, s: &str, max: usize) -> ApiResult<()> {
+pub(crate) fn check_text(field: &str, s: &str, max: usize) -> ApiResult<()> {
     if s.trim().is_empty() || s.len() > max || s.chars().any(|c| c.is_control() && c != '\n') {
         return Err(ApiError::invalid(format!("`{field}` must be 1..{max} bytes of text")));
     }
@@ -108,15 +108,15 @@ fn env_id(c: &Connection, project: i64, slug: &str) -> ApiResult<(i64, bool)> {
     .ok_or_else(|| ApiError::not_found("environment"))
 }
 
-struct Scope {
-    project: i64,
-    app: i64,
-    env: i64,
-    protected: bool,
-    role: Role,
+pub(crate) struct Scope {
+    pub project: i64,
+    pub app: i64,
+    pub env: i64,
+    pub protected: bool,
+    pub role: Role,
 }
 
-fn scope(c: &Connection, user: &User, p: &str, a: &str, e: &str, min: Role) -> ApiResult<Scope> {
+pub(crate) fn scope(c: &Connection, user: &User, p: &str, a: &str, e: &str, min: Role) -> ApiResult<Scope> {
     let (project, role) = project_as(c, user, p, min)?;
     let app = app_id(c, project, a)?;
     let (env, protected) = env_id(c, project, e)?;
@@ -124,7 +124,7 @@ fn scope(c: &Connection, user: &User, p: &str, a: &str, e: &str, min: Role) -> A
 }
 
 /// Publishing to a protected environment needs the approver role.
-fn require_publish(s: &Scope) -> ApiResult<()> {
+pub(crate) fn require_publish(s: &Scope) -> ApiResult<()> {
     let min = if s.protected { Role::Approver } else { Role::Maintainer };
     if s.role < min {
         return Err(ApiError::forbidden(format!("publishing here needs the {} role", min.as_str())));
@@ -151,7 +151,7 @@ pub fn head(c: &Connection, app: i64, env: i64) -> rusqlite::Result<Option<Head>
 }
 
 /// (schema row id, version number, compiled)
-fn load_schema(c: &Connection, app: i64, version: Option<i64>) -> ApiResult<(i64, i64, Schema)> {
+pub(crate) fn load_schema(c: &Connection, app: i64, version: Option<i64>) -> ApiResult<(i64, i64, Schema)> {
     let row: Option<(i64, i64, String)> = match version {
         Some(n) => c
             .query_row("SELECT id, version, body FROM schema_versions WHERE application_id = ?1 AND version = ?2", params![app, n], |r| {
@@ -175,7 +175,7 @@ fn load_schema(c: &Connection, app: i64, version: Option<i64>) -> ApiResult<(i64
     Ok((id, n, compiled))
 }
 
-fn schema_by_row(c: &Connection, id: i64) -> ApiResult<(i64, Schema)> {
+pub(crate) fn schema_by_row(c: &Connection, id: i64) -> ApiResult<(i64, Schema)> {
     let (n, body): (i64, String) =
         c.query_row("SELECT version, body FROM schema_versions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let raw: Value = serde_json::from_str(&body).map_err(|_| ApiError::invalid("stored schema is not JSON"))?;
@@ -183,13 +183,13 @@ fn schema_by_row(c: &Connection, id: i64) -> ApiResult<(i64, Schema)> {
 }
 
 #[derive(Deserialize)]
-struct DocInput {
+pub(crate) struct DocInput {
     content: String,
     #[serde(default)]
     format: Option<String>,
 }
 
-fn parse_input(i: &DocInput) -> ApiResult<Document> {
+pub(crate) fn parse_input(i: &DocInput) -> ApiResult<Document> {
     let format = match i.format.as_deref() {
         None => Format::Json,
         Some(f) => Format::parse(f).ok_or_else(|| ApiError::invalid("`format` must be json, yaml or toml"))?,
@@ -197,7 +197,7 @@ fn parse_input(i: &DocInput) -> ApiResult<Document> {
     document::parse(i.content.as_bytes(), format).map_err(|e| ApiError::invalid(e.to_string()))
 }
 
-fn version_json(c: &Connection, id: i64, with_document: bool) -> ApiResult<Value> {
+pub(crate) fn version_json(c: &Connection, id: i64, with_document: bool) -> ApiResult<Value> {
     let v = c.query_row(
         "SELECT v.id, v.seq, v.content_hash, s.version, p.seq, rb.seq, pf.id, v.author, v.message, v.warnings, v.created_at, v.content,
                 (SELECT version_id FROM heads h WHERE h.application_id = v.application_id AND h.environment_id = v.environment_id) = v.id,
@@ -1015,7 +1015,7 @@ struct PublishBody {
     force: bool,
 }
 
-fn check_expected(h: &Option<Head>, expected: Option<i64>) -> ApiResult<()> {
+pub(crate) fn check_expected(h: &Option<Head>, expected: Option<i64>) -> ApiResult<()> {
     if let Some(exp) = expected {
         let actual = h.as_ref().map_or(0, |h| h.seq);
         if actual != exp {
@@ -1026,6 +1026,7 @@ fn check_expected(h: &Option<Head>, expected: Option<i64>) -> ApiResult<()> {
     Ok(())
 }
 
+/// Publish: a new version that becomes the head. Refused while a rollout is open there.
 #[allow(clippy::too_many_arguments)]
 fn insert_version(
     c: &Connection,
@@ -1039,23 +1040,47 @@ fn insert_version(
     message: &str,
     warnings: &Value,
 ) -> ApiResult<i64> {
+    crate::rollout::require_none_open(c, s.app, s.env)?;
+    let id = add_version(c, s.app, s.env, doc, schema_row, parent, rollback_of, promoted_from, author, message, warnings)?;
+    set_head(c, s.app, s.env, id)?;
+    Ok(id)
+}
+
+/// A new immutable version, without making it the head (a rollout does that when it completes).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_version(
+    c: &Connection,
+    app: i64,
+    env: i64,
+    doc: &Document,
+    schema_row: i64,
+    parent: Option<&Head>,
+    rollback_of: Option<i64>,
+    promoted_from: Option<i64>,
+    author: &str,
+    message: &str,
+    warnings: &Value,
+) -> ApiResult<i64> {
     let seq: i64 = c.query_row(
         "SELECT COALESCE(MAX(seq), 0) + 1 FROM versions WHERE application_id = ?1 AND environment_id = ?2",
-        params![s.app, s.env],
+        params![app, env],
         |r| r.get(0),
     )?;
     c.execute(
         "INSERT INTO versions (application_id, environment_id, seq, content, content_hash, schema_version_id, parent_id, rollback_of, promoted_from, author, message, warnings, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-        params![s.app, s.env, seq, doc.canonical, doc.hash, schema_row, parent.map(|h| h.id), rollback_of, promoted_from, author, message, warnings.to_string(), now()],
+        params![app, env, seq, doc.canonical, doc.hash, schema_row, parent.map(|h| h.id), rollback_of, promoted_from, author, message, warnings.to_string(), now()],
     )?;
-    let id = c.last_insert_rowid();
+    Ok(c.last_insert_rowid())
+}
+
+pub(crate) fn set_head(c: &Connection, app: i64, env: i64, version: i64) -> rusqlite::Result<()> {
     c.execute(
         "INSERT INTO heads (application_id, environment_id, version_id, updated_at) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (application_id, environment_id) DO UPDATE SET version_id = excluded.version_id, updated_at = excluded.updated_at",
-        params![s.app, s.env, id, now()],
+        params![app, env, version, now()],
     )?;
-    Ok(id)
+    Ok(())
 }
 
 async fn publish(
@@ -1071,6 +1096,7 @@ async fn publish(
         .write(move |c| -> ApiResult<(Value, i64, i64)> {
             let s = scope(c, &user, &p, &a, &e, Role::Viewer)?;
             require_publish(&s)?;
+            crate::rollout::require_none_open(c, s.app, s.env)?;
             let doc = parse_input(&b.doc)?;
             let (schema_row, n, schema) = load_schema(c, s.app, b.schema_version)?;
             let report = schema.validate(&doc.value);
@@ -1124,6 +1150,7 @@ async fn rollback(
         .write(move |c| -> ApiResult<(Value, i64, i64)> {
             let s = scope(c, &user, &p, &a, &e, Role::Viewer)?;
             require_publish(&s)?;
+            crate::rollout::require_none_open(c, s.app, s.env)?;
             let (target_id, content, schema_row): (i64, String, i64) = c
                 .query_row(
                     "SELECT id, content, schema_version_id FROM versions WHERE application_id = ?1 AND environment_id = ?2 AND seq = ?3",
@@ -1174,7 +1201,7 @@ async fn rollback(
 /// How many instance ids a consumer check names.
 const INSTANCE_SAMPLE: i64 = 20;
 
-fn consumer_checks(c: &Connection, app: i64, env: i64, doc: &Value, stale_after: Duration) -> ApiResult<Vec<Value>> {
+pub(crate) fn consumer_checks(c: &Connection, app: i64, env: i64, doc: &Value, stale_after: Duration) -> ApiResult<Vec<Value>> {
     let mut s = c.prepare(
         "SELECT schema_version, COUNT(*) FROM consumers
          WHERE application_id = ?1 AND environment_id = ?2 AND last_seen >= ?3 AND schema_version IS NOT NULL
@@ -1206,7 +1233,7 @@ fn consumer_checks(c: &Connection, app: i64, env: i64, doc: &Value, stale_after:
 }
 
 /// Refuse (unless forced) a document that running consumers would reject; the schema versions concerned.
-fn require_compatible(checks: &[Value], force: bool) -> ApiResult<Vec<i64>> {
+pub(crate) fn require_compatible(checks: &[Value], force: bool) -> ApiResult<Vec<i64>> {
     let bad: Vec<i64> = checks.iter().filter(|c| c["compatible"] == false).filter_map(|c| c["schema_version"].as_i64()).collect();
     if !bad.is_empty() && !force {
         let list = bad.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
@@ -1369,6 +1396,7 @@ async fn promote(
         .write(move |c| -> ApiResult<(Value, i64, i64)> {
             let s = scope(c, &user, &p, &a, &e, Role::Viewer)?;
             require_publish(&s)?;
+            crate::rollout::require_none_open(c, s.app, s.env)?;
             let plan = plan_promotion(c, &s, &b.from, &e, stale)?;
             let source_seq = plan.json["from"]["seq"].as_i64().unwrap_or(0);
             if let Some(exp) = b.expected_source_seq.filter(|exp| *exp != source_seq) {
@@ -1483,7 +1511,7 @@ async fn get_version(
 }
 
 /// (document, secret pointers) for a version id.
-fn doc_and_secrets(c: &Connection, id: i64) -> ApiResult<(Value, Vec<String>)> {
+pub(crate) fn doc_and_secrets(c: &Connection, id: i64) -> ApiResult<(Value, Vec<String>)> {
     let (content, schema_row): (String, i64) =
         c.query_row("SELECT content, schema_version_id FROM versions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let doc: Value = serde_json::from_str(&content).map_err(|_| ApiError::invalid("stored version is not JSON"))?;

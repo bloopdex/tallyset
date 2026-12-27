@@ -29,7 +29,8 @@ fn every_documented_operation_is_routed() {
             .replace("{id}", "999999")
             .replace("{seq}", "999")
             .replace("{n}", "999")
-            .replace("{username}", "nobody");
+            .replace("{username}", "nobody")
+            .replace("{action}", "pause");
         for m in METHODS {
             if item.get(m).is_none() {
                 continue;
@@ -50,7 +51,7 @@ fn every_route_handler_is_documented() {
         spec()["paths"].as_object().unwrap().values().map(|item| METHODS.iter().filter(|m| item.get(**m).is_some()).count()).sum();
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut handlers = 0;
-    for f in ["api.rs", "dist.rs", "metrics.rs"] {
+    for f in ["api.rs", "dist.rs", "metrics.rs", "rollout.rs"] {
         let text = std::fs::read_to_string(src.join(f)).unwrap();
         for route in text.split(".route(").skip(1) {
             // The handlers of one `.route(path, get(..).post(..))` call, up to the end of that call.

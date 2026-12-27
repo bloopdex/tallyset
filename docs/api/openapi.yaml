@@ -31,6 +31,7 @@ tags:
   - name: projects
   - name: applications
   - name: versions
+  - name: rollouts
   - name: consumers
   - name: tokens
   - name: audit
@@ -671,6 +672,94 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "409": { description: "`head_moved`, `source_moved`, `unchanged`, `incompatible_consumers` or `nothing_to_promote`." }
         "422": { description: "The promoted document is invalid: `details` holds `schema_version`, `report`, `kept` and `left_out` (no values)." }
+  /api/v1/projects/{p}/apps/{a}/envs/{e}/rollouts:
+    get:
+      tags: [rollouts]
+      summary: Rollouts of this environment, newest first (at most 50)
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }]
+      responses:
+        "200":
+          description: Rollouts with their current counts.
+          content:
+            application/json: { schema: { type: object, properties: { rollouts: { type: array, items: { $ref: "#/components/schemas/Rollout" } } } } }
+    post:
+      tags: [rollouts]
+      summary: Start a progressive rollout of a new version (maintainer)
+      description: |
+        Stores the document as a new version without making it the head, and tells a growing,
+        deterministic share of instances to run it (ADR-008). Validated and checked against running
+        instances like a publish (`force`, `expected_seq` as there). Needs a published version to
+        start from (409 `no_baseline`); one open rollout per environment (409 `rollout_active`, which
+        also refuses publishing, promoting and rolling back while it is open).
+        In a protected environment the rollout waits in `pending_approval` for an approver other than
+        its creator. With `start_at` in the future it is `scheduled`.
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/DocumentInput" }
+                - type: object
+                  required: [message]
+                  properties:
+                    message: { type: string, maxLength: 2000 }
+                    expected_seq: { type: integer }
+                    schema_version: { type: integer }
+                    force: { type: boolean, default: false }
+                    steps: { type: array, items: { type: integer, minimum: 1, maximum: 100 }, default: [5, 25, 50, 100], description: "Percentages, rising, ending at 100." }
+                    hold_seconds: { type: integer, minimum: 0, default: 300, description: "How long a step lasts at least before it advances by itself." }
+                    max_failure_ratio: { type: number, minimum: 0, maximum: 1, default: 0.05, description: "Rejected or failed share of the step's instances above which `on_failure` runs." }
+                    min_confirmed: { type: integer, minimum: 0, default: 1, description: "Confirmations a step needs before it advances by itself (capped at the step's instances)." }
+                    on_failure: { type: string, enum: [rollback, pause], default: rollback }
+                    selector: { type: object, additionalProperties: { type: string }, description: "Only instances with all these labels take part until completion." }
+                    start_at: { type: string, format: date-time }
+      responses:
+        "201":
+          description: "The rollout, with `consumer_checks`."
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Rollout" } }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { description: "`rollout_active`, `no_baseline`, `head_moved`, `unchanged` or `incompatible_consumers`." }
+        "422": { description: "Invalid document or policy." }
+  /api/v1/projects/{p}/apps/{a}/envs/{e}/rollouts/{id}:
+    get:
+      tags: [rollouts]
+      summary: One rollout, with its history
+      parameters: [{ $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/App" }, { $ref: "#/components/parameters/Env" }, { name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200":
+          description: "The rollout and `events`: every step, by whom (`null`: the policy), with the counts behind it."
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Rollout" } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/projects/{p}/apps/{a}/envs/{e}/rollouts/{id}/{action}:
+    post:
+      tags: [rollouts]
+      summary: Approve, pause, resume, advance or abort a rollout
+      description: |
+        - `approve` (approver, not the rollout's creator): `pending_approval` → `running` or `scheduled`.
+        - `pause` (maintainer): `running` → `paused`; instances keep what they were told.
+        - `resume` (maintainer; approver in a protected environment): `paused` → `running`; the hold restarts.
+        - `advance` (as resume): to the next step now, or complete at the last.
+        - `abort` (maintainer): ends it. If instances were told the new version, the baseline's content
+          is published again as a new version (`restored_seq`) and everyone returns to it.
+        Wrong state: 409 `wrong_state`.
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { $ref: "#/components/parameters/App" }
+        - { $ref: "#/components/parameters/Env" }
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: action, in: path, required: true, schema: { type: string, enum: [approve, pause, resume, advance, abort] } }
+      responses:
+        "200":
+          description: The rollout after the action.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Rollout" } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/projects/{p}/apps/{a}/envs/{e}/diff:
     get:
       tags: [versions]
@@ -1013,6 +1102,44 @@ components:
         instances: { type: array, items: { type: string }, description: "Their instance ids, sorted; at most 20." }
         compatible: { type: [boolean, "null"], description: "Null when that schema version was never pushed." }
         report: { $ref: "#/components/schemas/Report" }
+    Rollout:
+      type: object
+      properties:
+        id: { type: integer }
+        state: { type: string, enum: [pending_approval, scheduled, running, paused, completed, aborted, rolled_back] }
+        message: { type: string }
+        version: { type: object, properties: { id: { type: integer }, seq: { type: integer } } }
+        baseline: { type: object, properties: { id: { type: integer }, seq: { type: integer } } }
+        restored_seq: { type: [integer, "null"], description: "After an abort or rollback of a live rollout: the version that restored the baseline's content." }
+        step: { type: integer, description: "Index into `steps`." }
+        percent: { type: integer }
+        steps: { type: array, items: { type: integer } }
+        policy: { type: object }
+        selector: { type: object, additionalProperties: { type: string } }
+        start_at: { type: [string, "null"] }
+        step_started_at: { type: [string, "null"] }
+        created_by: { type: string }
+        approved_by: { type: [string, "null"] }
+        created_at: { type: string }
+        updated_at: { type: string }
+        ended_at: { type: [string, "null"] }
+        health:
+          type: object
+          description: "Active instances: `targeted` (told the new version now), and of those `confirmed` and `failed` (rejected or failed); `eligible` (match the selector); `active`."
+          properties:
+            targeted: { type: integer }
+            confirmed: { type: integer }
+            failed: { type: integer }
+            eligible: { type: integer }
+            active: { type: integer }
+        next:
+          type: [object, "null"]
+          description: "While running: what the policy would decide now, and the hold time left."
+          properties:
+            decision: { type: string, enum: [wait, advance, complete, pause, rollback] }
+            hold_remaining_seconds: { type: integer }
+        events: { type: array, items: { type: object } }
+        consumer_checks: { type: array, items: { $ref: "#/components/schemas/ConsumerCheck" } }
     Promotion:
       type: object
       properties:

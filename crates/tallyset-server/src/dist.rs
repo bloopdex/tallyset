@@ -116,13 +116,15 @@ fn load_desired(c: &Connection, who: &Consumer, instance: &str) -> ApiResult<Opt
         params![now(), cid, crate::db::ago(Duration::from_secs(5))],
     )?;
     let Some(h) = head(c, who.application_id, who.environment_id)? else { return Ok(None) };
-    let (content, schema_version): (String, i64) = c.query_row(
-        "SELECT v.content, s.version FROM versions v JOIN schema_versions s ON s.id = v.schema_version_id WHERE v.id = ?1",
-        [h.id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+    // During a rollout, selected instances are told the new version; everyone else, the head.
+    let id = crate::rollout::assigned(c, who.application_id, who.environment_id, cid, instance)?.unwrap_or(h.id);
+    let (seq, content_hash, content, schema_version): (i64, String, String, i64) = c.query_row(
+        "SELECT v.seq, v.content_hash, v.content, s.version FROM versions v JOIN schema_versions s ON s.id = v.schema_version_id WHERE v.id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     let document: Value = serde_json::from_str(&content).map_err(|_| ApiError::invalid("stored version is not JSON"))?;
-    Ok(Some(Desired { version_id: h.id, seq: h.seq, content_hash: h.hash, schema_version, document }))
+    Ok(Some(Desired { version_id: id, seq, content_hash, schema_version, document }))
 }
 
 async fn desired(State(st): State<AppState>, who: Consumer, Query(q): Query<DesiredQuery>) -> ApiResult<Response> {

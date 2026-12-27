@@ -8,7 +8,7 @@ fn immutable_tables_are_never_updated_or_deleted() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "rs") {
             let text = std::fs::read_to_string(&path).unwrap().to_uppercase();
-            for table in ["VERSIONS", "SCHEMA_VERSIONS", "AUDIT_EVENTS", "ADOPTION_EVENTS"] {
+            for table in ["VERSIONS", "SCHEMA_VERSIONS", "AUDIT_EVENTS", "ADOPTION_EVENTS", "ROLLOUT_EVENTS"] {
                 for verb in [
                     format!("UPDATE {table} "),
                     format!("DELETE FROM {table} "),
@@ -35,7 +35,7 @@ fn the_database_refuses_to_rewrite_history() {
         assert!(update.contains("append-only"), "{update}");
         let delete = c.execute("DELETE FROM audit_events", []).unwrap_err().to_string();
         assert!(delete.contains("append-only"), "{delete}");
-        for table in ["versions", "schema_versions", "adoption_events"] {
+        for table in ["versions", "schema_versions", "adoption_events", "rollout_events"] {
             let n: i64 =
                 c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1", [table], |r| r.get(0)).unwrap();
             assert_eq!(n, 2, "{table}");

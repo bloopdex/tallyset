@@ -50,7 +50,9 @@ impl Server {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(workers).build().unwrap();
         let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = tallyset_server::router(AppState::new(db, settings), None);
+        let state = AppState::new(db, settings);
+        rt.spawn(tallyset_server::rollout::clock(state.clone()));
+        let app = tallyset_server::router(state, None);
         rt.spawn(async move {
             axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
         });

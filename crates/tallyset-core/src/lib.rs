@@ -12,4 +12,5 @@ pub mod compat;
 pub mod diff;
 pub mod document;
 pub mod protocol;
+pub mod rollout;
 pub mod schema;
