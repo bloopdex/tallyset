@@ -214,6 +214,57 @@ fn schema_checks_compatibility_and_promotion_through_the_binary() {
 }
 
 #[test]
+fn rollouts_through_the_binary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (_guard, server) = serve(dir);
+    let admin =
+        ok(&Command::new(BIN).args(["login", "-u", "admin", "--server", &server]).env("TALLYSET_PASSWORD", PASSWORD).output().unwrap());
+    let token = admin.trim().to_string();
+    let run = |args: &[&str]| tallyset(dir, &server, &token, args);
+    let file = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+
+    ok(&run(&["project", "create", "shop"]));
+    ok(&run(&["app", "create", "checkout"]));
+    file("schema.yaml", "type: object\nproperties:\n  timeout_ms: {type: integer}\n");
+    ok(&run(&["schema", "push", "schema.yaml", "-m", "first"]));
+    file("v1.json", r#"{"timeout_ms": 500}"#);
+    file("v2.json", r#"{"timeout_ms": 900}"#);
+    file("v3.json", r#"{"timeout_ms": 700}"#);
+    ok(&run(&["config", "publish", "v1.json", "-e", "development", "-m", "first"]));
+
+    // No instances, no hold: the policy walks both steps by itself.
+    let start = ok(&run(&["rollout", "start", "v2.json", "-e", "development", "-m", "slower", "--steps", "50,100", "--hold", "0s"]));
+    assert!(start.contains("rollout #1 running: step 1/2 at 50% (#2 from #1)"), "{start}");
+    let done = ok(&run(&["rollout", "status", "-e", "development", "--wait"]));
+    assert!(done.contains("rollout #1 completed") && done.contains("policy"), "{done}");
+    assert!(ok(&run(&["status"])).contains("#2"));
+
+    // A long hold: publishing waits, pause makes `--wait` fail, abort restores the starting content.
+    ok(&run(&["rollout", "start", "v3.json", "-e", "development", "-m", "faster", "--hold", "1h", "--select", "region=eu"]));
+    let blocked = run(&["config", "publish", "v1.json", "-e", "development", "-m", "meanwhile"]);
+    assert_eq!(blocked.status.code(), Some(4), "{}", String::from_utf8_lossy(&blocked.stderr));
+    assert!(ok(&run(&["rollout", "pause", "-e", "development", "2"])).contains("rollout #2 paused"));
+    let waited = run(&["rollout", "status", "-e", "development", "2", "--wait"]);
+    assert_eq!(waited.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&waited.stderr).contains("rollout #2 is paused"));
+    ok(&run(&["rollout", "resume", "-e", "development", "2"]));
+    let aborted = ok(&run(&["rollout", "abort", "-e", "development", "2"]));
+    assert!(aborted.contains("rollout #2 aborted") && aborted.contains("returned to the starting content as #4"), "{aborted}");
+    let shown: Value = serde_json::from_str(&ok(&run(&["config", "show", "-e", "development"]))).unwrap();
+    assert_eq!(shown["timeout_ms"], 900);
+    let list = ok(&run(&["rollout", "list", "-e", "development"]));
+    assert!(list.contains("#2 aborted") && list.contains("#1 completed"), "{list}");
+    // Acting on an ended rollout conflicts; bad arguments are usage errors.
+    assert_eq!(run(&["rollout", "advance", "-e", "development", "2"]).status.code(), Some(4));
+    for bad in [["--hold", "5x"], ["--max-failure", "150%"], ["--select", "region"]] {
+        let mut args = vec!["rollout", "start", "v3.json", "-e", "development", "-m", "x"];
+        args.extend(bad);
+        assert_eq!(run(&args).status.code(), Some(2), "{bad:?}");
+    }
+}
+
+#[test]
 fn serve_refuses_plain_http_off_loopback() {
     let tmp = tempfile::tempdir().unwrap();
     let o = Command::new(BIN).args(["serve", "--listen", "0.0.0.0:0", "--data"]).arg(tmp.path()).output().unwrap();

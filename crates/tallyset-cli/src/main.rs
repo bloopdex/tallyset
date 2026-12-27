@@ -79,6 +79,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ConfigCmd,
     },
+    /// Progressive rollouts: a new version to a growing share of instances.
+    Rollout {
+        #[command(subcommand)]
+        cmd: RolloutCmd,
+    },
     /// Consumers (running instances) and their adoption of the current version.
     Consumers {
         #[command(flatten)]
@@ -287,6 +292,105 @@ enum SchemaCmd {
     },
 }
 
+#[derive(Subcommand)]
+enum RolloutCmd {
+    /// Start rolling out a new version (needs a published version to start from).
+    Start {
+        #[command(flatten)]
+        t: EnvTarget,
+        file: PathBuf,
+        #[arg(long, short)]
+        message: String,
+        /// Percentages, rising, ending at 100.
+        #[arg(long, value_delimiter = ',', default_value = "5,25,50,100")]
+        steps: Vec<u32>,
+        /// Least time per step before it advances by itself: 90s, 10m, 1h.
+        #[arg(long, default_value = "5m", value_parser = parse_duration)]
+        hold: u64,
+        /// Rejected or failed share of a step's instances that stops the rollout: 0.05 or 5%.
+        #[arg(long, default_value = "5%", value_parser = parse_ratio)]
+        max_failure: f64,
+        /// Confirmations a step needs before it advances by itself.
+        #[arg(long, default_value_t = 1)]
+        min_confirmed: u32,
+        #[arg(long, value_enum, default_value_t = OnFailureArg::Rollback)]
+        on_failure: OnFailureArg,
+        /// Only instances with this label take part (repeat for several): region=eu.
+        #[arg(long = "select", value_parser = parse_label)]
+        select: Vec<(String, String)>,
+        /// Start later (RFC 3339).
+        #[arg(long)]
+        start_at: Option<String>,
+        #[arg(long)]
+        expect_seq: Option<i64>,
+        #[arg(long)]
+        schema_version: Option<i64>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Rollouts of an environment, newest first.
+    List {
+        #[command(flatten)]
+        t: EnvTarget,
+    },
+    /// One rollout (the newest if no id), with its history.
+    Status {
+        #[command(flatten)]
+        t: EnvTarget,
+        id: Option<i64>,
+        /// Wait until it completes (exit 0) or stops: aborted, rolled back or paused (exit 1).
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Approve a rollout someone else started (protected environments).
+    Approve(RolloutRef),
+    /// Stop where it is; instances keep what they were told.
+    Pause(RolloutRef),
+    /// Continue a paused rollout; its step's hold starts again.
+    Resume(RolloutRef),
+    /// Move to the next step now (or complete at the last); a paused rollout also resumes.
+    Advance(RolloutRef),
+    /// End it; everyone returns to the version it started from.
+    Abort(RolloutRef),
+}
+
+#[derive(Args)]
+struct RolloutRef {
+    #[command(flatten)]
+    t: EnvTarget,
+    id: i64,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum OnFailureArg {
+    Rollback,
+    Pause,
+}
+
+fn parse_duration(s: &str) -> Result<u64, String> {
+    let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let n: u64 = n.parse().map_err(|_| format!("`{s}`: a number with s, m or h, like 90s or 10m"))?;
+    match unit {
+        "" | "s" => Ok(n),
+        "m" => Ok(n * 60),
+        "h" => Ok(n * 3600),
+        _ => Err(format!("`{s}`: the unit is s, m or h")),
+    }
+}
+
+fn parse_ratio(s: &str) -> Result<f64, String> {
+    let r = match s.strip_suffix('%') {
+        Some(p) => p.parse::<f64>().map(|p| p / 100.0),
+        None => s.parse::<f64>(),
+    }
+    .map_err(|_| format!("`{s}`: a ratio like 0.05 or a percentage like 5%"))?;
+    if (0.0..=1.0).contains(&r) { Ok(r) } else { Err(format!("`{s}`: between 0 and 100%")) }
+}
+
+fn parse_label(s: &str) -> Result<(String, String), String> {
+    s.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())).ok_or_else(|| format!("`{s}`: key=value"))
+}
+
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum FailOn {
     Review,
@@ -481,6 +585,7 @@ fn run(cli: Cli) -> R<()> {
                 settings: tallyset_server::Settings {
                     stale_after: Duration::from_secs(a.stale_after),
                     rate_limit_per_minute: a.rate_limit,
+                    ..tallyset_server::Settings::default()
                 },
             };
             let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
@@ -617,6 +722,7 @@ fn run(cli: Cli) -> R<()> {
             }
         }
         Cmd::Config { cmd } => config(out, client()?, cmd)?,
+        Cmd::Rollout { cmd } => rollouts(out, client()?, cmd)?,
         Cmd::Consumers { t, state } => {
             let q = state.map(|s| format!("?state={s}")).unwrap_or_default();
             let v = client()?.send("GET", &format!("{}/consumers{q}", t.path()), None)?;
@@ -716,6 +822,116 @@ fn run(cli: Cli) -> R<()> {
         }
     }
     Ok(())
+}
+
+fn rollouts(out: Output, c: Client, cmd: RolloutCmd) -> R<()> {
+    match cmd {
+        RolloutCmd::Start {
+            t,
+            file,
+            message,
+            steps,
+            hold,
+            max_failure,
+            min_confirmed,
+            on_failure,
+            select,
+            start_at,
+            expect_seq,
+            schema_version,
+            force,
+        } => {
+            let (content, format) = read_raw(&file)?;
+            let on_failure = match on_failure {
+                OnFailureArg::Rollback => "rollback",
+                OnFailureArg::Pause => "pause",
+            };
+            let selector: serde_json::Map<String, Value> = select.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+            let body = json!({
+                "content": content, "format": format, "message": message, "expected_seq": expect_seq,
+                "schema_version": schema_version, "force": force, "steps": steps, "hold_seconds": hold,
+                "max_failure_ratio": max_failure, "min_confirmed": min_confirmed, "on_failure": on_failure,
+                "selector": selector, "start_at": start_at,
+            });
+            let v = c.send("POST", &format!("{}/rollouts", t.path()), Some(body))?;
+            show(out, &v, |v| format!("{}\n{}", rollout_text(v), consumer_checks(&v["consumer_checks"])));
+        }
+        RolloutCmd::List { t } => {
+            let v = c.send("GET", &format!("{}/rollouts", t.path()), None)?;
+            show(out, &v, |v| {
+                let rows: Vec<String> = v["rollouts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|r| rollout_text(r).lines().next().unwrap_or_default().to_string())
+                    .collect();
+                if rows.is_empty() { "no rollouts".into() } else { rows.join("\n") }
+            });
+        }
+        RolloutCmd::Status { t, id, wait } => {
+            let id = match id {
+                Some(id) => id,
+                None => c.send("GET", &format!("{}/rollouts", t.path()), None)?["rollouts"][0]["id"]
+                    .as_i64()
+                    .ok_or_else(|| Fail(5, format!("no rollouts in {}", t.env)))?,
+            };
+            let path = format!("{}/rollouts/{id}", t.path());
+            let mut v = c.send("GET", &path, None)?;
+            while wait && matches!(v["state"].as_str(), Some("pending_approval" | "scheduled" | "running")) {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                v = c.send("GET", &path, None)?;
+            }
+            show(out, &v, |v| {
+                let mut text = rollout_text(v);
+                for e in v["events"].as_array().into_iter().flatten() {
+                    let who = if e["actor"].is_null() { "policy".to_string() } else { s(&e["actor"]) };
+                    text.push_str(&format!("\n  {}  {:<16} {:>3}%  {who}", s(&e["at"]), s(&e["action"]), e["percent"]));
+                }
+                text
+            });
+            if wait && v["state"] != "completed" {
+                return Err(Fail(1, format!("rollout #{id} is {}", s(&v["state"]))));
+            }
+        }
+        RolloutCmd::Approve(r) => rollout_act(out, &c, r, "approve")?,
+        RolloutCmd::Pause(r) => rollout_act(out, &c, r, "pause")?,
+        RolloutCmd::Resume(r) => rollout_act(out, &c, r, "resume")?,
+        RolloutCmd::Advance(r) => rollout_act(out, &c, r, "advance")?,
+        RolloutCmd::Abort(r) => rollout_act(out, &c, r, "abort")?,
+    }
+    Ok(())
+}
+
+fn rollout_act(out: Output, c: &Client, r: RolloutRef, action: &str) -> R<()> {
+    let v = c.send("POST", &format!("{}/rollouts/{}/{action}", r.t.path(), r.id), Some(json!({})))?;
+    show(out, &v, rollout_text);
+    Ok(())
+}
+
+fn rollout_text(v: &Value) -> String {
+    let (seq, steps) = (&v["version"]["seq"], v["steps"].as_array().map_or(0, Vec::len));
+    let mut text = format!(
+        "rollout #{} {}: step {}/{steps} at {}% (#{seq} from #{})",
+        v["id"],
+        s(&v["state"]),
+        v["step"].as_u64().unwrap_or(0) + 1,
+        v["percent"],
+        v["baseline"]["seq"],
+    );
+    let h = &v["health"];
+    if h.is_object() {
+        text.push_str(&format!(
+            "\n  {} of {} eligible instances told #{seq}: {} confirmed, {} rejected or failed ({} active)",
+            h["targeted"], h["eligible"], h["confirmed"], h["failed"], h["active"],
+        ));
+    }
+    if let Some(n) = v["next"].as_object() {
+        text.push_str(&format!("\n  next: {} (hold: {} s left)", s(&n["decision"]), n["hold_remaining_seconds"]));
+    }
+    if let Some(r) = v["restored_seq"].as_i64() {
+        text.push_str(&format!("\n  everyone returned to the starting content as #{r}"));
+    }
+    text
 }
 
 fn config(out: Output, c: Client, cmd: ConfigCmd) -> R<()> {
