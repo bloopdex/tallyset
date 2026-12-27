@@ -30,6 +30,7 @@ with a reason. Newest first.
 | 12 | The publish benchmark ran before any consumer had registered, so it would not have measured the new consumer check. | Self-review | **Fixed.** New measure: about 0.9 ms per publish for 501 instances. |
 | 13 | The roadmap promised "finer RBAC" in v2, but nothing in v2 needs it. | Mandate audit | **Deferred to v3.0.0**, where approvals and rollouts need per-environment permissions. Recorded in the roadmap. |
 | 14 | MSRV was declared but never checked. | Self-review | **Fixed.** A CI job builds on exactly 1.89. |
+| 15 | Two release candidates failed in CI. The SDK's entry-point test needed `dist/` at typecheck time. The dashboard tests expected the text from before instances were named; locally they had run against a stale `web/dist`. | Release candidate | **Fixed.** The test imports the package by name at run time, and the assertions are updated. Local end-to-end runs now always rebuild first, as `docs/testing.md` says. Nothing was tagged until a candidate passed. |
 
 ## v1.0.0: Core MVP (2026-12-27)
 

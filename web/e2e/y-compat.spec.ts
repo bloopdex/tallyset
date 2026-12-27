@@ -57,7 +57,7 @@ test("schema impact, promotion and consumer compatibility", async ({ page }) => 
   await page.goto("/p/billing/api/production?tab=promote");
   await expect(page.getByRole("heading", { name: /staging #1 → production \(now #1\)/ })).toBeVisible();
   await expect(page.getByText("Kept from production")).toContainText("/url");
-  await expect(page.getByRole("list", { name: "Running instances" })).toContainText("1 running instance built for schema v1 accept it");
+  await expect(page.getByRole("list", { name: "Running instances" })).toContainText("1 running instance built for schema v1 (api-1) accept it");
   await axe(page, "promote");
   await page.getByLabel("Message (why this change)").fill("ship the faster timeout");
   await page.getByRole("button", { name: "Promote to production" }).click();
@@ -78,7 +78,7 @@ test("schema impact, promotion and consumer compatibility", async ({ page }) => 
   await editor.fill(JSON.stringify({ timeout_ms: 900, url: "https://prod", region: "eu" }, null, 2));
   const validation = page.locator("#validation");
   await expect(validation).toContainText("Valid.");
-  await expect(validation).toContainText("1 running instance built for schema v1 would refuse it");
+  await expect(validation).toContainText("1 running instance built for schema v1 (api-1) would refuse it");
   await page.getByLabel("Message (why this change)").fill("add region");
   const button = page.getByRole("button", { name: "Publish", exact: true });
   await expect(button).toBeDisabled();
