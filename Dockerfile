@@ -7,7 +7,7 @@
 # Behind a TLS-terminating proxy instead: `... ghcr.io/bloopdex/tallyset serve --allow-plaintext`.
 # See docs/operations.md.
 
-FROM node:24-bookworm-slim AS web
+FROM node:26-bookworm-slim AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --ignore-scripts
