@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+repository = "https://github.com/bloopdex/tallyset"
+authors = ["Mohammed Rami Benhamida"]
+
+[workspace.dependencies]
+tallyset-core = { path = "crates/tallyset-core" }
+tallyset-server = { path = "crates/tallyset-server" }
+tallyset-sdk = { path = "crates/tallyset-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+noyalib = "=0.0.65"
+sha2 = "0.10"
+hex = "0.4"
+jsonschema = { version = "0.67", default-features = false }
+rusqlite = { version = "0.44", features = ["bundled"] }
+clap = { version = "4", features = ["derive", "env"] }
+ureq = { version = "3", features = ["json"] }
+tempfile = "3"
+proptest = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+type_complexity = "allow"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

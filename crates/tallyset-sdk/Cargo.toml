@@ -1,0 +1,24 @@
+[package]
+name = "tallyset-sdk"
+description = "Tallyset Rust SDK: receive typed runtime configuration and report its adoption"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+tallyset-core.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tallyset-server.workspace = true
+tempfile.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+
+[lints]
+workspace = true

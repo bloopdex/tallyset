@@ -1,0 +1,19 @@
+# Tallyset documentation
+
+Tallyset was called ConfigHub during research; the Phase 0 documents keep that name.
+
+| Topic | Where |
+|---|---|
+| Getting started, installation, operations | [operations.md](operations.md) |
+| CLI | [cli.md](cli.md) |
+| HTTP API (OpenAPI) | [api/openapi.yaml](api/openapi.yaml) |
+| SDKs and the distribution protocol | [sdk.md](sdk.md) |
+| Architecture | [architecture.md](architecture.md) |
+| Security model | [../SECURITY.md](../SECURITY.md), [security.md](security.md) |
+| Testing | [testing.md](testing.md) |
+| Releasing | [release.md](release.md) |
+| Decisions | [adr/](adr/) 001–007 |
+| Roadmap | [roadmap.md](roadmap.md) |
+| Baseline at the start of implementation | [project/baseline.md](project/baseline.md) |
+| Improvement log | [project/improvement-log.md](project/improvement-log.md) |
+| Phase 0 (historical, as "ConfigHub") | [research/phase-0-research.md](research/phase-0-research.md), [product.md](product.md), [architecture-proposal.md](architecture-proposal.md) |

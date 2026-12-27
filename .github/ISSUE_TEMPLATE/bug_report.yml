@@ -1,0 +1,33 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste tokens, passwords, secret values or private configuration. For a vulnerability, use
+        Security → Report a vulnerability instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `tallyset --version`, and the SDK version if relevant.
+    validations: { required: true }
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Server / API, CLI, Dashboard, Rust SDK, TypeScript SDK, Documentation]
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The commands, a minimal schema and document (with made-up values).
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behaviour
+      description: Include the error message, the exit code, and relevant server log lines (JSON).
+    validations: { required: true }
