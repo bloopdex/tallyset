@@ -42,7 +42,7 @@ jobs:
         env:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
-          awk -v v="[$VERSION]" 'index($0, "## " v) == 1 {p=1; next} p && /^## / {exit} p' CHANGELOG.md > notes.md
+          awk -v v="[$VERSION]" 'index($0, "## " v) == 1 {p=1; next} p && (/^## / || /^\[[^]]+\]: /) {exit} p' CHANGELOG.md > notes.md
           test -s notes.md
           cat notes.md
       - uses: actions/upload-artifact@v4
