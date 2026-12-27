@@ -23,7 +23,9 @@ impl Server {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().unwrap();
         let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let app = tallyset_server::router(AppState::new(db, Settings::default()), None);
+        let state = AppState::new(db, Settings { rollout_tick: Duration::from_millis(50), ..Settings::default() });
+        rt.spawn(tallyset_server::rollout::clock(state.clone()));
+        let app = tallyset_server::router(state, None);
         rt.spawn(async move { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap() });
         let s = Server { base, admin, rt: Some(rt), _dir: dir };
         s.call("POST", "/api/v1/projects", json!({"slug": "p"}));
@@ -153,6 +155,37 @@ fn rejection_and_failed_health_check_are_reported_and_reverted() {
     assert_eq!(s.consumer("a")["running_seq"], 1);
     assert_eq!(w.status().last.unwrap().1, State::Failed);
     w.stop();
+}
+
+#[test]
+fn a_canary_rollout_that_is_rejected_rolls_everyone_back() {
+    let s = Server::start();
+    let tok = s.token();
+    s.publish(json!({"port": 1}));
+    let canary = Recorder { reject_port: Some(2), ..Default::default() };
+    let rest = Recorder::default();
+    let mut o = opts(&s, &tok, "canary");
+    o.labels.insert("ring".into(), "canary".into());
+    let wc = Watcher::start(o, canary.clone());
+    let wr = Watcher::start(opts(&s, &tok, "rest"), rest.clone());
+    eventually("both on #1", || s.consumer("canary")["head_state"] == "confirmed" && s.consumer("rest")["head_state"] == "confirmed");
+
+    let path = "/api/v1/projects/p/apps/web/envs/development/rollouts";
+    let body = json!({"content": json!({"port": 2}).to_string(), "message": "canary", "steps": [100], "hold_seconds": 0,
+        "max_failure_ratio": 0.0, "selector": {"ring": "canary"}});
+    let id = s.call("POST", path, body)["id"].as_i64().unwrap();
+    // Only the canary is told #2; it refuses it, and the policy rolls back: #1's content again, as #3, for everyone.
+    eventually("rolled back", || s.call("GET", &format!("{path}/{id}"), Value::Null)["state"] == "rolled_back");
+    for who in ["canary", "rest"] {
+        eventually("on #3", || s.consumer(who)["running_seq"] == 3 && s.consumer(who)["head_state"] == "confirmed");
+    }
+    let events = s.call("GET", &format!("{path}/{id}"), Value::Null)["events"].clone();
+    assert_eq!(events.as_array().unwrap().last().unwrap()["action"], "rolled_back");
+    // #3 has #1's content, so neither applies anything again; neither ever ran port 2.
+    assert_eq!(*canary.applied.lock().unwrap(), vec![json!({"port": 1})]);
+    assert_eq!(*rest.applied.lock().unwrap(), vec![json!({"port": 1})]);
+    wc.stop();
+    wr.stop();
 }
 
 #[test]
