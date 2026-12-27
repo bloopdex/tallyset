@@ -7,13 +7,13 @@ what was approved, what had to change, what remained, and what the first milesto
 
 | Item | State |
 |---|---|
-| Phase 0 research (competitors, 20 hard problems, technology, ConfigLang boundary, naming collision) | `docs/research/phase-0-research.md`, complete |
+| Phase 0 research (competitors, 20 hard problems, technology, build-time boundary, naming collision) | `docs/research/phase-0-research.md`, complete |
 | Product definition, evaluation (6.9 / 10, verdict BUILD with narrowed scope), risk register | `docs/product.md`, complete |
 | Architecture proposal (modular monolith, adoption state machine, distribution protocol, security model) | `docs/architecture-proposal.md`, complete |
 | ADR-001 … ADR-006 | `docs/adr/`, Proposed |
 | Roadmap v0.x → v4.0.0 | `docs/roadmap.md`, Proposed |
 | Repository, code, CI, releases | none (by design: the approval gate) |
-| BloopLab records | no ConfigHub entry in the Source of Truth or Logseq yet |
+| Owner's project records | no ConfigHub entry yet |
 
 ## 2. What was approved
 

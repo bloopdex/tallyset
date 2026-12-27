@@ -39,7 +39,7 @@ Crates (proposed): `confighub-core` (domain, pure), `confighub-store` (SQLite),
 `sdk/typescript`; `web/` (dashboard). The dependency direction points inward: core depends on
 nothing in the workspace.
 
-## 2. Canonical model (one formal model, SoT §4.6)
+## 2. Canonical model (one formal model)
 
 ```
 Project ─┬─ Application ─┬─ ConfigGroup (a named document, e.g. "payments-service")
@@ -141,7 +141,7 @@ Guarantees, stated precisely:
 ## 5. Storage (ADR-004)
 
 SQLite in WAL mode with `synchronous=FULL`. Versioned forward-only migrations, with an automatic
-pre-migration backup file (the Recall/PaperFlow pattern). Insert-only tables (`versions`,
+pre-migration backup file (a pattern from earlier projects). Insert-only tables (`versions`,
 `schema_versions`, `audit_events`, `reports`) have no UPDATE or DELETE statements in code (enforced
 by a test that greps the store crate). Retention archives versions but never deletes one that a
 consumer currently runs or that is an environment head.

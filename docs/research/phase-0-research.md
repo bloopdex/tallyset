@@ -1,14 +1,13 @@
 # ConfigHub — Phase 0 Research Record
 
 Status: complete, awaiting owner approval (2026-12-27). No repository, no code: this is the
-RESEARCH stage of the BloopLab lifecycle (Source of Truth §15).
+RESEARCH stage of the owner's project lifecycle.
 
 Statements marked **[doc]** come from the cited documentation. **[secondary]** marks blogs and
 source walkthroughs. **[inference]** is my analysis and has not been verified.
 
-Lifecycle reference: BloopLab has no separate `BloopLab-Project-Lifecycle.md`. Source of Truth §15
-is the lifecycle, the same precedent the Weftcheck completion handoff records. The file named in the
-brief does not exist in the BloopLab workspace, its knowledge base or any sibling repository (searched 2026-12-27).
+Lifecycle reference: the lifecycle document named in the brief does not exist; the owner's internal
+project record defines the lifecycle stages used here (searched 2026-12-27).
 
 ---
 
@@ -66,7 +65,7 @@ change work?"*
    against *one* profile schema. Confluent Schema Registry has BACKWARD/FORWARD/FULL(+TRANSITIVE)
    compatibility for event schemas [doc], but it checks schema against schema, not a concrete
    configuration document against the schema each live consumer was built with. This is exactly
-   the gap ContractLens fills for APIs ("who is affected"), applied to configuration.
+   the gap an API contract checker fills for APIs ("who is affected"), applied to configuration.
 5. **Rollback is "publish the old thing again" everywhere.** Azure's immutable snapshots and Apollo
    releases are the cleanest models. History is never rewritten.
 
@@ -96,8 +95,8 @@ that way (product.md §6).
   to v1.6, and Java/Python APIs. [doc]
 
 A public `bloopdex/confighub` would sit next to a funded company's product in the exact category.
-BloopLab precedent: PaperFlow stayed private until a rename (ADR-011), and Weftcheck was renamed
-from *DataWeave* with its repository keeping the intake name (ADR-001). **Recommendation:** keep
+Precedent in the owner's other projects: one stayed private until a rename, and another was renamed
+with its repository keeping the intake name. **Recommendation:** keep
 *ConfigHub* as the working name for code and private development, and pick a distinct product name
 before the repository goes public. A name search and clearance would be a short task after approval.
 This is an owner decision.
@@ -108,7 +107,7 @@ This is an owner decision.
 
 | # | Problem | Finding | Position for ConfigHub |
 |---|---|---|---|
-| 1 | Schema evolution | General JSON Schema compatibility is subsumption, which is hard. CUE does subsumption but its tooling gives only yes/no, and open structs behave oddly (Grafana Thema) [doc/secondary]. | Two checks. **(a) Exact:** validate the *concrete document* against every schema version a live consumer declares. Decidable, no subsumption needed. **(b) Explanatory:** a structural schema diff over a restricted **schema profile** (closed objects, type, enum, required, bounds, pattern, default, deprecated). Keywords outside the profile yield a *review* verdict, never a silent pass (the ContractLens three-verdict rule). |
+| 1 | Schema evolution | General JSON Schema compatibility is subsumption, which is hard. CUE does subsumption but its tooling gives only yes/no, and open structs behave oddly (Grafana Thema) [doc/secondary]. | Two checks. **(a) Exact:** validate the *concrete document* against every schema version a live consumer declares. Decidable, no subsumption needed. **(b) Explanatory:** a structural schema diff over a restricted **schema profile** (closed objects, type, enum, required, bounds, pattern, default, deprecated). Keywords outside the profile yield a *review* verdict, never a silent pass (the three-verdict rule of an earlier API contract checker). |
 | 2 | Immutable versioning | Azure snapshots: create/archive only. Apollo releases are immutable rows. | A version = canonical JSON bytes + SHA-256 + schema version + parent + author + message + timestamp. Insert-only table, no UPDATE path in code; integrity re-verified on read. |
 | 3 | Compatibility analysis | Schema Registry modes are schema-vs-schema [doc]. | Per-consumer verdicts: compatible / incompatible (with field paths and reason) / review. Deterministic and reproducible from the stored inputs. |
 | 4 | Reliable delivery | Edge-triggered notifications lose events (etcd compaction forces a relist [doc]; Nacos push is only a hint to re-query [doc]). | **Level-triggered**: the consumer asks "desired version for me, given I have X?". No event log to compact, no missed-event class. Long poll with a fallback interval (the Apollo/Consul pattern). |
@@ -118,15 +117,15 @@ This is an owner decision.
 | 8 | Offline consumers | Apollo/LD keep a local cache [secondary/doc]. | The SDK persists the last-known-good version (document + hash + schema) atomically and starts from it if the server is unreachable. The server marks consumers STALE after a configurable silence. |
 | 9 | Last-known-good | — | LKG = the last version that reached APPLIED *and* passed the SDK's local validation. A failed apply reverts to LKG and reports FAILED with the reason. |
 | 10 | Atomic application | K8s volumes swap via symlink [secondary]; env vars cannot change. | The SDK validates the whole document, then swaps one immutable snapshot reference. Readers never see a half-applied config. The application callback can veto, which produces REJECTED. |
-| 11 | Environment inheritance | ConfigLang plans base → staging → prod. | Base document + per-environment overlay merged by **JSON Merge Patch (RFC 7396)**, a standard with explicit semantics (objects merge, arrays replace, null deletes). The published artifact is fully resolved, and provenance is recorded per field. |
+| 11 | Environment inheritance | The planned configuration language uses base → staging → prod. | Base document + per-environment overlay merged by **JSON Merge Patch (RFC 7396)**, a standard with explicit semantics (objects merge, arrays replace, null deletes). The published artifact is fully resolved, and provenance is recorded per field. |
 | 12 | Environment promotion | "Never blindly copy environment-specific values." | Schema annotation `x-confighub-scope: environment` marks fields that are never promoted. Promotion takes the source environment's shared fields and keeps the target's environment fields, and is validated and diffed before it becomes a draft. |
 | 13 | Drift | — | Three kinds. *Adoption drift:* consumer applied ≠ desired for longer than N. *Effective drift:* consumer-reported effective hash ≠ applied hash (local overrides). *Environment drift:* shared fields differ between environments. |
 | 14 | Concurrent editing | — | Drafts carry a base version. Publish is compare-and-swap on the environment head; a loser gets 409 with the current head. |
 | 15 | Rollback semantics | — | Rollback publishes a **new** version whose content equals an older one (`rollback_of` recorded). History is never rewound, and consumers converge as for any version. |
 | 16 | Controlled rollout | AppConfig: linear/exponential + bake + alarm rollback [doc]. | v3. The desired-version assignment per consumer follows a rollout: consumer groups, deterministic hash-bucket percentages, schedule, manual gates. **Auto-pause on consumer REJECTED/FAILED rate** uses ConfigHub's own adoption data, with no external alarm system needed. |
-| 17 | AuthN/AuthZ | Weftcheck/Vaultline: Argon2id, `__Host-` cookie, CSRF, roles. | Reuse the proven BloopLab pattern: users with Argon2id and sessions; hashed, scoped, expiring, rotatable API tokens; consumer credentials scoped to (project, application, environment) with read-desired + report only. |
+| 17 | AuthN/AuthZ | The owner's earlier Rust servers: Argon2id, `__Host-` cookie, CSRF, roles. | Reuse that proven pattern: users with Argon2id and sessions; hashed, scoped, expiring, rotatable API tokens; consumer credentials scoped to (project, application, environment) with read-desired + report only. |
 | 18 | Multi-tenant isolation | — | One organization per installation. The **project** is the isolation boundary, and every query is scoped by project id (tested by cross-project access tests). Hosted multi-org SaaS is a non-goal. |
-| 19 | Secrets separation | ConfigLang: references only. | Schema-declared secret fields accept only `secret://<provider>/<path>` references. Literal values are rejected at validation. The server never resolves secrets, and the SDK resolves them locally through a provider interface. |
+| 19 | Secrets separation | The planned configuration language: references only. | Schema-declared secret fields accept only `secret://<provider>/<path>` references. Literal values are rejected at validation. The server never resolves secrets, and the SDK resolves them locally through a provider interface. |
 | 20 | Auditability | — | Append-only audit log for every state change (actor, action, target, before/after hashes, never values of secret-marked fields). From v4: hash-chained for tamper evidence. |
 
 ### 3.1 Delivery transport comparison
@@ -145,12 +144,12 @@ Under the level-triggered model, the transport only changes *how quickly* a cons
 
 | Option | Pros | Cons | Verdict |
 |---|---|---|---|
-| **JSON Schema 2020-12** (restricted profile for compatibility) | Standard, language-neutral, editor support, ConfigLang already targets JSON Schema output, mature Rust validator (`jsonschema` crate: 2020-12, instance paths on errors, compile-once reuse [doc]) | Full-spec compatibility is hard → solved by the profile + exact document-vs-consumer-schema validation | **Chosen** |
+| **JSON Schema 2020-12** (restricted profile for compatibility) | Standard, language-neutral, editor support, the planned configuration language already targets JSON Schema output, mature Rust validator (`jsonschema` crate: 2020-12, instance paths on errors, compile-once reuse [doc]) | Full-spec compatibility is hard → solved by the profile + exact document-vs-consumer-schema validation | **Chosen** |
 | CUE | Unification, subsumption-based compatibility [doc] | Go-only implementation, yes/no compatibility output, a second language for users to learn | Rejected (interop: a CUE user can export JSON Schema [doc]) |
 | Protocol Buffers | Strong evolution rules | Built for wire messages, awkward for human-edited config, no constraints (ranges/patterns) without plugins | Rejected |
-| Custom DSL | Full control | That is ConfigLang's job (ADR-001) | Rejected |
+| Custom DSL | Full control | That is the configuration language's job (ADR-001) | Rejected |
 
-Formats: documents are accepted as JSON, YAML (duplicate keys rejected, as Vaultline's YAML ADR
+Formats: documents are accepted as JSON, YAML (duplicate keys rejected, as an earlier project's YAML ADR
 does) and TOML, and normalized to canonical JSON (sorted keys, RFC 8785-style serialization) before
 hashing. Justification: the hash must not depend on the input syntax.
 
@@ -160,23 +159,23 @@ hashing. Justification: the hash must not depend on the input syntax.
 
 | Concern | Candidates | Choice | Why |
 |---|---|---|---|
-| Server + CLI language | Rust, Go, Kotlin, TypeScript | **Rust** | The owner's most-proven BloopLab stack (Vaultline, Weftcheck, OpsPilot, SyncForge): static single binary, cargo-deny/vet supply chain, the axum + SQLite + Argon2 server pattern already shipped twice. Go is not installed on this machine. JVM/.NET are not installed. |
-| HTTP | axum, actix | **axum** | Weftcheck precedent, tower middleware (limits, timeouts) |
-| Storage | SQLite, PostgreSQL, embedded KV | **SQLite (WAL)** | SoT §10.10 "persistence minimal". One file, backup by Vaultline. PostgreSQL is revisited only if v4 HA evaluation demands it (ADR-004 revisit condition). |
+| Server + CLI language | Rust, Go, Kotlin, TypeScript | **Rust** | The owner's most-proven stack (several earlier Rust projects): static single binary, cargo-deny/vet supply chain, the axum + SQLite + Argon2 server pattern already shipped twice. Go is not installed on this machine. JVM/.NET are not installed. |
+| HTTP | axum, actix | **axum** | Proven in an earlier project, tower middleware (limits, timeouts) |
+| Storage | SQLite, PostgreSQL, embedded KV | **SQLite (WAL)** | The owner's "persistence minimal" principle. One file, simple to back up. PostgreSQL is revisited only if v4 HA evaluation demands it (ADR-004 revisit condition). |
 | Validation | `jsonschema` crate | **jsonschema** | 2020-12, error paths, fast compile-once |
-| Dashboard | React 19 + TS + Vite + Tailwind | **Same** | Vaultline Dashboard 2.0 and Weftcheck dashboard precedent |
-| SDKs | Rust, TypeScript, Go, Python, Java | **Rust + TypeScript (Node)** | Rust: native, shares the core model. TypeScript: the designated dogfood consumer (ThornWA, NestJS). The protocol is plain HTTP+JSON with an OpenAPI contract, so other languages stay feasible without an SDK. |
+| Dashboard | React 19 + TS + Vite + Tailwind | **Same** | The stack of the owner's earlier dashboards |
+| SDKs | Rust, TypeScript, Go, Python, Java | **Rust + TypeScript (Node)** | Rust: native, shares the core model. TypeScript: the designated dogfood consumer (an internal NestJS API). The protocol is plain HTTP+JSON with an OpenAPI contract, so other languages stay feasible without an SDK. |
 
-## 5. ConfigLang boundary (summary; decision in ADR-001)
+## 5. Boundary with a planned build-time configuration language (summary; decision in ADR-001)
 
-Inspected: Logseq `ConfigLang` + phase pages 0–6. **ConfigLang is Phase 0: no repository, no code**
-(SoT §8). Design: a Go compiler-style typed DSL → deterministic artifacts (.env, compose, CI vars,
+Inspected: the design notes of a planned sibling project, a build-time configuration language
+("the language" below). **It is at the research stage: no repository, no code.** Design: a Go compiler-style typed DSL → deterministic artifacts (.env, compose, CI vars,
 ConfigMaps) + JSON Schema output, environment inheritance, secret references, drift of *generated vs
 live files*; "no daemon, no database, no runtime".
 
 The two projects split cleanly along **build time vs run time**:
 
-| | ConfigLang (designed) | ConfigHub (proposed) |
+| | The language (designed) | ConfigHub (proposed) |
 |---|---|---|
 | Lifetime | Build/deploy time, files | Run time, versions in a service |
 | Output | Generated files per target | Immutable versions served to live consumers |
@@ -186,31 +185,31 @@ The two projects split cleanly along **build time vs run time**:
 
 Options from the brief, evaluated:
 
-1. *Independent platform*: yes, ConfigHub must work alone, because ConfigLang does not exist yet.
-2. *Consume ConfigLang definitions*: no. Parsing a DSL would duplicate ConfigLang's compiler.
-3. *ConfigLang compiles artifacts ConfigHub publishes*: **yes, as a future producer edge.** A
+1. *Independent platform*: yes, ConfigHub must work alone, because the language does not exist yet.
+2. *Consume the language's definitions*: no. Parsing a DSL would duplicate its compiler.
+3. *The language compiles artifacts ConfigHub publishes*: **yes, as a future producer edge.** A
    "config bundle" (resolved document + JSON Schema + provenance) published with
    `confighub config publish --bundle`.
 4. *Shared formal schema*: **yes. JSON Schema (2020-12, ConfigHub profile) is the interchange.**
-   ConfigLang already plans JSON Schema output, and secret reference syntax is aligned
-   (`secret://…` ≈ ConfigLang's `vault:` references; the mapping is documented).
-5. *Consolidate*: rejected. It would make ConfigLang a daemon (against its "no daemon, no database"
+   The language already plans JSON Schema output, and secret reference syntax is aligned
+   (`secret://…` ≈ its `vault:` references; the mapping is documented).
+5. *Consolidate*: rejected. It would make the language a daemon (against its "no daemon, no database"
    philosophy), or make ConfigHub a compiler.
-6. *Different abstraction*: considered "ConfigLang + a runtime agent" and rejected for the same reason.
+6. *Different abstraction*: considered "the language + a runtime agent" and rejected for the same reason.
 
-The edge stays **declared, not activated** until ConfigLang defines its side of the contract (SoT §7 rule).
+The edge stays **declared, not activated** until the language defines its side of the contract.
 
 ## 6. Ecosystem integration assessment (genuine edges only)
 
 | Project | State | Edge | Status |
 |---|---|---|---|
-| ConfigLang | Phase 0 | Producer of bundles; shared JSON Schema | Planned, both sides must define it |
-| EnvFP | Phase 0 | EnvFP observes runtime env; ConfigHub knows desired config. Effective-hash drift is the shared signal | Planned |
-| DeployScore | Phase 0 | Signal: "config change pending/rejected in target env", incompatible consumers | Planned |
-| SecretFlow | Folder exists and is **empty** (no code, no docs, 2026-12-27) | Secret provider in the SDK's provider interface | Planned. The interface ships first, and SecretFlow's adapter comes once SecretFlow defines its API. |
-| Vaultline | v3.1.0 | Backs up ConfigHub's SQLite file (sqlite backup API source), the same as PaperFlow's documented edge | Usable at v1 (documentation only) |
-| ContractLens | v1.0.1 | *Pattern reuse*: three-verdict classification, "who is affected" | No code dependency (Kotlin vs Rust) |
-| OpsPilot / SyncForge | Started 2026-12-27 | None found | — |
+| Build-time configuration language | Research stage | Producer of bundles; shared JSON Schema | Planned, both sides must define it |
+| Environment drift detector | Research stage | It observes the runtime environment; ConfigHub knows desired config. Effective-hash drift is the shared signal | Planned |
+| Deployment risk scorer | Research stage | Signal: "config change pending/rejected in target env", incompatible consumers | Planned |
+| Secrets manager | Not started (no code, no docs, 2026-12-27) | Secret provider in the SDK's provider interface | Planned. The interface ships first, and its adapter comes once that manager defines an API. |
+| Application-aware backup tool | Released | Backs up ConfigHub's SQLite file (sqlite backup API source), as it does for another project | Usable at v1 (documentation only) |
+| API contract checker | Released | *Pattern reuse*: three-verdict classification, "who is affected" | No code dependency (Kotlin vs Rust) |
+| Two other projects | Started 2026-12-27 | None found | — |
 
 ## 7. Sources
 

@@ -110,5 +110,5 @@ for why there is no push channel yet.
 ## What Tallyset is not
 
 Not a secret store (see [ADR-005](adr/005-secrets-are-references.md)), not a feature-flag service,
-not a build-time configuration language (that is ConfigLang; JSON Schema is the interchange,
-[ADR-001](adr/001-confighub-configlang-boundary.md)), and not clustered: one process, one file.
+not a build-time configuration language (that is a build-time tool's job; JSON Schema is the interchange,
+[ADR-001](adr/001-runtime-and-build-time-boundary.md)), and not clustered: one process, one file.

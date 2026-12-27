@@ -42,4 +42,4 @@ instances reject or fail it.
 Threat model and security review; parser fuzzing; benchmarks with a documented baseline; upgrade
 tests from every earlier major's database; audit export; retention; deployment documentation
 (systemd, container, reverse proxy, TLS); accessibility audit; API stability and deprecation policy.
-**Acceptance:** SoT §15 RELEASE and MAINTENANCE criteria, with evidence.
+**Acceptance:** the owner's RELEASE and MAINTENANCE criteria, with evidence.

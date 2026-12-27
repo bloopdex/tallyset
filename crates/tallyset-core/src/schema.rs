@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn secret_reference_syntax() {
         assert!(is_secret_reference("secret://env/DB_PASS"));
-        assert!(is_secret_reference("secret://secretflow/payments/db"));
+        assert!(is_secret_reference("secret://vault/payments/db"));
         assert!(!is_secret_reference("secret://Env/x"));
         assert!(!is_secret_reference("secret://env/"));
         assert!(!is_secret_reference("secret://env/a b"));

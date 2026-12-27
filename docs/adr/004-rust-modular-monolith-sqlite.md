@@ -7,7 +7,7 @@ A stack and deployment shape for a solo-maintained infrastructure service that m
 install, back up and reason about.
 
 ## Options
-Rust (chosen) · Go (ConfigLang's planned stack; not installed here; no code to share) ·
+Rust (chosen) · Go (the planned configuration language's stack; not installed here; no code to share) ·
 Kotlin/Spring (JVM not installed; Apollo/Nacos already occupy "Java config server") · TypeScript/Node
 (weaker single-binary story). Storage: SQLite (chosen) · PostgreSQL (operational weight; reserved
 for an evidence-based HA need) · embedded KV (no SQL for audits and reports).
@@ -18,8 +18,8 @@ A Rust workspace (core / store / protocol / server / cli / sdk), axum, rusqlite 
 routers with separate credential types, sharing the core and the store.
 
 ## Consequences
-+ Matches the proven BloopLab server pattern (Weftcheck, Vaultline Dashboard 2.0).
-+ Single-file state, backed up by Vaultline.
++ Matches the server pattern the owner's earlier Rust projects proved.
++ Single-file state, simple to back up.
 - Single node. Availability relies on SDK last-known-good. This is documented as a limitation until
   v4 evaluates HA.
 

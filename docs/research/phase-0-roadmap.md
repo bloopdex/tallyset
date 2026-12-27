@@ -1,6 +1,6 @@
 # ConfigHub — Roadmap and Implementation Plan (Phase 0 proposal)
 
-Status: proposed, awaiting owner approval (2026-12-27). Lifecycle: SoT §15. Each phase has an
+Status: proposed, awaiting owner approval (2026-12-27). Each phase has an
 objective, tasks, and a verifiable Definition of Done (DoD). No phase is marked done without
 evidence (test output, CI run id, release URL).
 
@@ -9,7 +9,7 @@ evidence (test output, CI run id, release URL).
 ### Phase 0: Research & Configuration Model (this phase)
 - DoD: ☑ research record · ☑ competitor comparison · ☑ problem statement, users, positioning,
   differentiation · ☑ evaluation + verdict · ☑ risk register · ☑ data model + architecture proposal
-  · ☑ technology evaluation · ☑ ConfigLang assessment (ADR-001) · ☑ MVP definition · ☑ roadmap
+  · ☑ technology evaluation · ☑ build-time boundary assessment (ADR-001) · ☑ MVP definition · ☑ roadmap
   · ☐ **owner approval** · ☐ **owner naming decision** (blocking for a public repository only)
 
 ### Phase 1: Foundation (→ v0.1.0)
@@ -74,7 +74,7 @@ migration tooling (`confighub admin backup|restore|migrate`), upgrade tests from
 database; hash-chained audit and export; retention and governance policies; `confighub doctor`;
 stable API v1 with a published OpenAPI document and a deprecation policy; SDK maturity (both
 languages); dashboard polish and accessibility audit; deployment documentation (systemd, Docker,
-reverse proxy, TLS). **Acceptance:** SoT §15 RELEASE and MAINTENANCE criteria, plus the brief's
+reverse proxy, TLS). **Acceptance:** the owner's RELEASE and MAINTENANCE criteria, plus the brief's
 Part 15 checklist, with evidence.
 
 Each major is followed by an improvement loop (inspect → evidence → root cause → change → test →

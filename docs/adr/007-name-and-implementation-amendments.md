@@ -44,8 +44,9 @@ annotations, and the cookie name; the database format does not contain the name.
    `@tallyset/sdk` (unpublished until owned); schema annotations `x-tallyset-secret`,
    `x-tallyset-scope`; token prefixes `tsp_` (people and automation) and `tsc_` (consumers);
    environment variables `TALLYSET_*`.
-2. "ConfigHub" stays the historical and internal project name: the BloopLab records, the local
-   working folder, and the Phase 0 documents, which are not rewritten.
+2. "ConfigHub" stays the historical and internal project name: the owner's records, the local
+   working folder, and the Phase 0 documents, which are not rewritten (except that private project
+   names were replaced by descriptions after 4.0.0).
 3. Implementation amendments:
    - **Crates:** four, not six. The store lives in the server crate (one consumer, no second
      backend planned), and the wire types live in `tallyset-core::protocol`, so the SDK depends on

@@ -3,8 +3,8 @@
 - Status: Accepted (2026-12-27; proposed in Phase 0, approved by the project owner with the mandate to build). Product name: Tallyset (ADR-007); annotations are `x-tallyset-*`.
 
 ## Decision
-Humans: Argon2id passwords, `__Host-` session cookies, CSRF tokens (the Weftcheck/Vaultline
-Dashboard 2.0 pattern). Automation: API tokens (`chp_`) shown once and stored as SHA-256 hashes,
+Humans: Argon2id passwords, `__Host-` session cookies, CSRF tokens (the pattern of
+the owner's earlier Rust servers). Automation: API tokens (`chp_`) shown once and stored as SHA-256 hashes,
 scoped to projects and a role, with expiry and overlapping rotation. Consumers: consumer tokens (`chc_`)
 scoped to (project, application, environment), valid only on `/dist/v1`. Roles: owner,
 maintainer, approver, viewer. Default deny. Every service call carries an authorization context.

@@ -9,7 +9,7 @@ tooling only answers yes/no, and Grafana Thema found open-struct subsumption con
 
 ## Options
 JSON Schema (chosen) · CUE (Go-only, yes/no subsumption) · Protocol Buffers (wire-oriented, no
-constraints) · custom DSL (ConfigLang's job, ADR-001).
+constraints) · custom DSL (a build-time configuration language's job, ADR-001).
 
 ## Decision
 1. Documents are validated with JSON Schema 2020-12 via the Rust `jsonschema` crate.
@@ -26,7 +26,7 @@ constraints) · custom DSL (ConfigLang's job, ADR-001).
 
 ## Consequences
 + Exact answers where they matter (concrete document vs concrete consumer).
-+ Classifications are deterministic and fixture-testable (the ContractLens pattern).
++ Classifications are deterministic and fixture-testable (a pattern proven in an earlier API contract checker).
 - Schema-to-schema questions outside the profile need a human (the review verdict).
 
 ## Revisit when
