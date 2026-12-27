@@ -57,6 +57,43 @@ export interface Change {
   after?: unknown;
 }
 
+export interface Report {
+  violations: Violation[];
+  warnings: Violation[];
+}
+
+/** A document checked against a schema version that running consumers declared. */
+export interface ConsumerCheck {
+  schema_version: number;
+  consumers: number;
+  compatible: boolean | null;
+  report?: Report;
+}
+
+export type Verdict = "compatible" | "review" | "breaking";
+
+export interface SchemaImpact {
+  verdict: Verdict;
+  changes: { pointer: string; verdict: Verdict; message: string }[];
+  environments: { environment: string; seq: number; valid: boolean; report: Report }[];
+  compared_to?: number | null;
+}
+
+export interface Promotion {
+  from: { environment: string; seq: number };
+  to: { environment: string; seq: number | null };
+  schema_version: number;
+  unchanged: boolean;
+  kept: string[];
+  left_out: string[];
+  valid: boolean;
+  report: Report;
+  consumer_checks: ConsumerCheck[];
+  changes: Change[];
+}
+
+export const refusing = (checks: ConsumerCheck[] | undefined) => (checks ?? []).filter((c) => c.compatible === false);
+
 export interface Token {
   id: number;
   name: string;

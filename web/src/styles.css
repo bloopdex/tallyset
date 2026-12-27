@@ -653,3 +653,60 @@ details.push-schema summary {
 .stack > .btn {
   align-self: flex-start;
 }
+
+/* compatibility and promotion */
+ul.checks {
+  list-style: none;
+  padding: 0;
+  margin: 0.4rem 0;
+}
+ul.checks li {
+  padding: 0.15rem 0;
+}
+ul.checks ul {
+  margin: 0.2rem 0 0.2rem 1.6rem;
+}
+.check-ok .sigil {
+  color: var(--s-confirmed);
+}
+.check-fail .sigil {
+  color: var(--s-failed);
+}
+.check-unknown .sigil {
+  color: var(--muted);
+}
+label.check-force {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-weight: 400;
+  background: var(--warn-bg);
+  padding: 0.5rem;
+  border-radius: 6px;
+}
+.impact {
+  border-left: 4px solid var(--line);
+  padding: 0.2rem 0.8rem;
+  margin: 0.5rem 0;
+}
+.impact-compatible {
+  border-left-color: var(--s-confirmed);
+}
+.impact-review {
+  border-left-color: var(--s-rejected);
+}
+.impact-breaking {
+  border-left-color: var(--s-failed);
+}
+.tag-compatible {
+  border-color: var(--s-confirmed);
+  color: var(--t-confirmed);
+}
+.tag-review {
+  border-color: var(--s-rejected);
+  color: var(--t-rejected);
+}
+.tag-breaking {
+  border-color: var(--s-failed);
+  color: var(--t-failed);
+}

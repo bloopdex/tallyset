@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, NavLink, useParams, useSearchParams } from "react-router";
-import { ApiError, STATES, api, appPath, type Adoption, type Change, type Consumer, type Token, type Version, type Violation } from "../api";
-import { AdoptionBar, ErrorNote, Json, Loading, Page, STATE_LABEL, StateBadge, Time, describe, useLoad } from "../ui";
+import { ApiError, STATES, api, appPath, refusing, type Adoption, type Change, type Consumer, type ConsumerCheck, type Token, type Version, type Violation } from "../api";
+import { AdoptionBar, Changes, ErrorNote, Loading, Page, STATE_LABEL, StateBadge, Time, describe, useLoad } from "../ui";
+import { ConsumerChecks, ForceToggle, Promote, SchemaImpactView, useSchemaImpact } from "./Compat";
 
 interface AppData {
   slug: string;
@@ -134,6 +135,7 @@ function PushSchema({ data, onDone }: { data: AppData; onDone: () => void }) {
   const [text, setText] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const impact = useSchemaImpact(appPath(data.project, data.slug), text);
   async function submit(e: FormEvent) {
     e.preventDefault();
     try {
@@ -153,8 +155,11 @@ function PushSchema({ data, onDone }: { data: AppData; onDone: () => void }) {
       <form onSubmit={submit} className="stack">
         <label>
           JSON Schema (2020-12, as JSON)
-          <textarea rows={10} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} required />
+          <textarea rows={10} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} required aria-describedby="schema-impact" />
         </label>
+        <div id="schema-impact" aria-live="polite">
+          {impact && <SchemaImpactView impact={impact} />}
+        </div>
         <label>
           Message
           <input value={message} onChange={(e) => setMessage(e.target.value)} required />
@@ -170,7 +175,7 @@ function PushSchema({ data, onDone }: { data: AppData; onDone: () => void }) {
   );
 }
 
-type Tab = "consumers" | "versions" | "publish" | "tokens";
+type Tab = "consumers" | "versions" | "publish" | "promote" | "tokens";
 
 function EnvView({ data, env, onChange }: { data: AppData; env: AppData["environments"][number]; onChange: () => void }) {
   const [params, setParams] = useSearchParams();
@@ -179,10 +184,23 @@ function EnvView({ data, env, onChange }: { data: AppData; env: AppData["environ
   const tabs: [Tab, string][] = [
     ["consumers", "Consumers"],
     ["versions", "Versions"],
-    ...(canPublish ? ([["publish", "Publish"]] as [Tab, string][]) : []),
+    ...(canPublish
+      ? ([
+          ["publish", "Publish"],
+          ["promote", "Promote"],
+        ] as [Tab, string][])
+      : []),
     ["tokens", "Consumer tokens"],
   ];
   const base = appPath(data.project, data.slug, env.environment);
+  // Environments with a version to promote, nearest earlier stage first.
+  const names = data.environments.map((e) => e.environment);
+  const at = names.indexOf(env.environment);
+  const sources = [...names.slice(0, at).reverse(), ...names.slice(at + 1)].filter((n) => data.environments.find((e) => e.environment === n)?.head);
+  const done = () => {
+    onChange();
+    setParams({ tab: "consumers" });
+  };
   return (
     <>
       <div className="env-summary card">
@@ -229,16 +247,9 @@ function EnvView({ data, env, onChange }: { data: AppData; env: AppData["environ
         {tab === "consumers" && <Consumers base={base} data={data} env={env.environment} />}
         {tab === "versions" && <Versions base={base} canPublish={canPublish} onChange={onChange} />}
         {tab === "publish" && canPublish && (
-          <Publish
-            base={base}
-            data={data}
-            head={env.head}
-            onPublished={() => {
-              onChange();
-              setParams({ tab: "consumers" });
-            }}
-          />
+          <Publish base={base} env={env.environment} data={data} head={env.head} onPublished={done} />
         )}
+        {tab === "promote" && canPublish && <Promote key={env.head?.seq} base={base} env={env.environment} sources={sources} head={env.head} onPromoted={done} />}
         {tab === "tokens" && <Tokens base={base} project={data.project} canEdit={atLeast(data.role, "maintainer")} />}
       </div>
     </>
@@ -330,6 +341,11 @@ function Versions({ base, canPublish, onChange }: { base: string; canPublish: bo
               <span className="version-msg">{v.message}</span>
               {v.is_head && <span className="tag tag-ok">current</span>}
               {v.rollback_of_seq !== null && <span className="tag">rollback to #{v.rollback_of_seq}</span>}
+              {v.promoted_from && (
+                <span className="tag">
+                  from {v.promoted_from.environment} #{v.promoted_from.seq}
+                </span>
+              )}
               <span className="muted">
                 {v.author.replace(/^user:/, "")} · schema v{v.schema_version} · <Time at={v.created_at} />
               </span>
@@ -404,43 +420,13 @@ function VersionDetail({ base, v, canRollback, onRolledBack }: { base: string; v
   );
 }
 
-export function Changes({ changes }: { changes: Change[] }) {
-  if (changes.length === 0) return <p className="muted">No differences.</p>;
-  return (
-    <ul className="changes">
-      {changes.map((c) => (
-        <li key={c.pointer} className={`change-${c.kind}`}>
-          <span className="sigil" aria-hidden="true">
-            {c.kind === "added" ? "+" : c.kind === "removed" ? "−" : "~"}
-          </span>
-          <code>{c.pointer || "/"}</code>{" "}
-          {c.kind === "added" && (
-            <>
-              added: <Json value={c.after} />
-            </>
-          )}
-          {c.kind === "removed" && (
-            <>
-              removed (was <Json value={c.before} />)
-            </>
-          )}
-          {c.kind === "changed" && (
-            <>
-              <Json value={c.before} /> → <Json value={c.after} />
-            </>
-          )}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function Publish({ base, data, head, onPublished }: { base: string; data: AppData; head: Version | null; onPublished: () => void }) {
+function Publish({ base, env, data, head, onPublished }: { base: string; env: string; data: AppData; head: Version | null; onPublished: () => void }) {
   const current = useLoad(() => (head ? api<Version>("GET", `${base}/versions/${head.seq}`) : Promise.resolve(null)), [base, head?.seq]);
   const [text, setText] = useState<string | null>(null);
   const [format, setFormat] = useState("json");
   const [message, setMessage] = useState("");
-  const [check, setCheck] = useState<{ valid: boolean; violations: Violation[]; warnings: Violation[] } | null>(null);
+  const [check, setCheck] = useState<{ valid: boolean; violations: Violation[]; warnings: Violation[]; consumers?: ConsumerCheck[] } | null>(null);
+  const [force, setForce] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const content = text ?? (current.data ? JSON.stringify(current.data.document, null, 2) : head ? "" : "{\n}\n");
@@ -449,19 +435,19 @@ function Publish({ base, data, head, onPublished }: { base: string; data: AppDat
   useEffect(() => {
     if (!content.trim()) return;
     const id = setTimeout(() => {
-      api<{ valid: boolean; report: { violations: Violation[]; warnings: Violation[] } }>("POST", `${appPath(data.project, data.slug)}/validate`, { content, format })
-        .then((r) => setCheck({ valid: r.valid, violations: r.report.violations, warnings: r.report.warnings }))
+      api<{ valid: boolean; report: { violations: Violation[]; warnings: Violation[] }; consumer_checks: ConsumerCheck[] }>("POST", `${appPath(data.project, data.slug)}/validate`, { content, format, environment: env })
+        .then((r) => setCheck({ valid: r.valid, violations: r.report.violations, warnings: r.report.warnings, consumers: r.consumer_checks }))
         .catch((e: unknown) => setCheck({ valid: false, violations: [{ pointer: "", keyword: "parse", message: describe(e) }], warnings: [] }));
     }, 400);
     return () => clearTimeout(id);
-  }, [content, format, data.project, data.slug]);
+  }, [content, format, env, data.project, data.slug]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      await api("POST", `${base}/versions`, { content, format, message, expected_seq: head?.seq ?? 0 });
+      await api("POST", `${base}/versions`, { content, format, message, expected_seq: head?.seq ?? 0, force });
       onPublished();
     } catch (err) {
       if (err instanceof ApiError && err.code === "head_moved") {
@@ -506,6 +492,7 @@ function Publish({ base, data, head, onPublished }: { base: string; data: AppDat
             </ul>
           </div>
         )}
+        {check?.valid && <ConsumerChecks checks={check.consumers} />}
         {check && check.warnings.length > 0 && (
           <ul className="warnings">
             {check.warnings.map((w) => (
@@ -520,12 +507,13 @@ function Publish({ base, data, head, onPublished }: { base: string; data: AppDat
         Message (why this change)
         <input value={message} onChange={(e) => setMessage(e.target.value)} required />
       </label>
+      <ForceToggle checks={check?.consumers} force={force} setForce={setForce} />
       {error && (
         <p className="note note-error" role="alert">
           {error}
         </p>
       )}
-      <button className="btn btn-primary" disabled={busy || check?.valid === false}>
+      <button className="btn btn-primary" disabled={busy || check?.valid === false || (refusing(check?.consumers).length > 0 && !force)}>
         {busy ? "Publishing…" : "Publish"}
       </button>
     </form>

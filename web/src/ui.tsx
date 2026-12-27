@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router";
-import { ApiError, STATES, type Adoption, type AdoptionState } from "./api";
+import { ApiError, STATES, type Adoption, type AdoptionState, type Change } from "./api";
 import { useSession } from "./auth";
 
 /** Load data; `reload` refetches. `every` polls (ms) while the page is visible. */
@@ -185,4 +185,35 @@ export function describe(e: unknown): string {
 
 export function Json({ value }: { value: unknown }) {
   return <code className="json">{JSON.stringify(value)}</code>;
+}
+
+export function Changes({ changes }: { changes: Change[] }) {
+  if (changes.length === 0) return <p className="muted">No differences.</p>;
+  return (
+    <ul className="changes">
+      {changes.map((c) => (
+        <li key={c.pointer} className={`change-${c.kind}`}>
+          <span className="sigil" aria-hidden="true">
+            {c.kind === "added" ? "+" : c.kind === "removed" ? "−" : "~"}
+          </span>
+          <code>{c.pointer || "/"}</code>{" "}
+          {c.kind === "added" && (
+            <>
+              added: <Json value={c.after} />
+            </>
+          )}
+          {c.kind === "removed" && (
+            <>
+              removed (was <Json value={c.before} />)
+            </>
+          )}
+          {c.kind === "changed" && (
+            <>
+              <Json value={c.before} /> → <Json value={c.after} />
+            </>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
 }
