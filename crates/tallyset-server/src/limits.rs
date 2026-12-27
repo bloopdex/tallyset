@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Limiter {
-    windows: Mutex<HashMap<String, (Instant, u32)>>,
+    /// key → (window start, window length, count)
+    windows: Mutex<HashMap<String, (Instant, Duration, u32)>>,
 }
 
 impl Limiter {
@@ -15,14 +16,15 @@ impl Limiter {
         let now = Instant::now();
         let mut map = self.windows.lock().expect("limiter mutex");
         if map.len() > 100_000 {
-            map.retain(|_, (start, _)| now.duration_since(*start) < window);
+            // Each entry expires by its own window, so a flood of short-window keys cannot cut a long lockout short.
+            map.retain(|_, (start, w, _)| now.duration_since(*start) < *w);
         }
-        let entry = map.entry(key.to_owned()).or_insert((now, 0));
+        let entry = map.entry(key.to_owned()).or_insert((now, window, 0));
         if now.duration_since(entry.0) >= window {
-            *entry = (now, 0);
+            *entry = (now, window, 0);
         }
-        entry.1 += 1;
-        entry.1 <= limit
+        entry.2 += 1;
+        entry.2 <= limit
     }
 }
 

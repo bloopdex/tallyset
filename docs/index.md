@@ -11,6 +11,7 @@ Tallyset was called ConfigHub during research; the Phase 0 documents keep that n
 | Architecture | [architecture.md](architecture.md) |
 | Security model | [../SECURITY.md](../SECURITY.md), [security.md](security.md) |
 | Testing | [testing.md](testing.md) |
+| Benchmarks | [benchmarks.md](benchmarks.md) |
 | Releasing | [release.md](release.md) |
 | Decisions | [adr/](adr/) 001–007 |
 | Roadmap | [roadmap.md](roadmap.md) |

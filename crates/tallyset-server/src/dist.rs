@@ -110,7 +110,11 @@ struct DesiredQuery {
 
 fn load_desired(c: &Connection, who: &Consumer, instance: &str) -> ApiResult<Option<Desired>> {
     let cid = consumer_row(c, who, instance)?;
-    c.execute("UPDATE consumers SET last_seen = ?1 WHERE id = ?2", params![now(), cid])?;
+    // Every few seconds is precise enough for staleness and saves a disk sync on most polls.
+    c.execute(
+        "UPDATE consumers SET last_seen = ?1 WHERE id = ?2 AND last_seen < ?3",
+        params![now(), cid, crate::db::ago(Duration::from_secs(5))],
+    )?;
     let Some(h) = head(c, who.application_id, who.environment_id)? else { return Ok(None) };
     let (content, schema_version): (String, i64) = c.query_row(
         "SELECT v.content, s.version FROM versions v JOIN schema_versions s ON s.id = v.schema_version_id WHERE v.id = ?1",

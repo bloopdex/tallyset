@@ -249,25 +249,48 @@ fn session_cookie(value: &str, max_age: i64) -> HeaderValue {
 }
 
 async fn login(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(b): Json<LoginBody>) -> ApiResult<Response> {
-    let key = format!("login:{}:{}", addr.ip(), b.username.to_lowercase());
-    if !st.limiter.allow(&key, 10, Duration::from_secs(300)) {
+    let wrong = || ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "wrong username or password");
+    // Per address, and per address and user: guessing one password or spraying many users.
+    let ip = addr.ip();
+    if !st.limiter.allow(&format!("login:{ip}"), 100, Duration::from_secs(300))
+        || !st.limiter.allow(&format!("login:{ip}:{}", b.username.chars().take(64).collect::<String>()), 10, Duration::from_secs(300))
+    {
         return Err(ApiError::too_many());
     }
+    // Usernames are slugs: anything else cannot exist, and is neither looked up nor recorded.
+    if check_slug(&b.username).is_err() {
+        return Err(wrong());
+    }
+    let username = b.username.clone();
+    let row: Option<(i64, String, bool)> = st
+        .db
+        .call(move |c| {
+            c.query_row("SELECT id, password_hash, is_admin FROM users WHERE username = ?1 AND disabled = 0", [&username], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()
+        })
+        .await?;
+    let hash = row.as_ref().map(|r| r.1.clone());
+    let password = b.password;
+    let ok = auth::off_lock(move || {
+        // Verify against a dummy hash when the user does not exist, so timing does not reveal usernames.
+        static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let dummy = DUMMY.get_or_init(|| auth::hash_password("timing-equaliser-not-a-password"));
+        auth::verify_password(&password, hash.as_deref().unwrap_or(dummy))
+    })
+    .await;
     let res = st
         .db
-        .write(move |c| -> ApiResult<(String, Value)> {
-            let row: Option<(i64, String, bool)> = c
-                .query_row("SELECT id, password_hash, is_admin FROM users WHERE username = ?1 AND disabled = 0", [&b.username], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })
-                .optional()?;
-            // Verify against a dummy hash when the user does not exist, so timing does not reveal usernames.
-            static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            let dummy = DUMMY.get_or_init(|| auth::hash_password("timing-equaliser-not-a-password"));
-            let ok = auth::verify_password(&b.password, row.as_ref().map_or(dummy.as_str(), |r| r.1.as_str()));
-            let Some((id, _, is_admin)) = row.filter(|_| ok) else {
-                audit(c, &format!("user:{}", b.username), "session.login_failed", None, "session", json!({}))?;
-                return Err(ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "wrong username or password"));
+        .write(move |c| -> ApiResult<Option<(String, Value)>> {
+            let known = row.is_some();
+            // The user may have been disabled while the password was checked.
+            let active = |id: i64| c.query_row("SELECT NOT disabled FROM users WHERE id = ?1", [id], |r| r.get::<_, bool>(0));
+            let Some((id, _, is_admin)) = row.filter(|r| ok && active(r.0).unwrap_or(false)) else {
+                // Unknown names are not recorded: people type passwords into the username field.
+                let actor = if known { format!("user:{}", b.username) } else { "unknown-user".to_owned() };
+                audit(c, &actor, "session.login_failed", None, "session", json!({}))?;
+                return Ok(None);
             };
             let sid = auth::random_hex(32);
             let csrf = auth::random_hex(32);
@@ -275,12 +298,14 @@ async fn login(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<Socket
             c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now()])?;
             c.execute(
                 "INSERT INTO sessions (id_hash, user_id, csrf, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![auth::sha256_hex(&sid), id, csrf, now(), expires.to_string()],
+                params![auth::sha256_hex(&sid), id, csrf, now(), crate::db::ts(expires)],
             )?;
             audit(c, &format!("user:{}", b.username), "session.login", None, "session", json!({}))?;
-            Ok((sid, json!({"user": {"username": b.username, "is_admin": is_admin}, "csrf": csrf})))
+            Ok(Some((sid, json!({"user": {"username": b.username, "is_admin": is_admin}, "csrf": csrf}))))
         })
-        .await?;
+        .await?
+        // Committed above, so the failed attempt stays in the audit log.
+        .ok_or_else(wrong)?;
     let mut resp = Json(res.1).into_response();
     resp.headers_mut().insert(header::SET_COOKIE, session_cookie(&res.0, auth::SESSION_HOURS * 3600));
     Ok(resp)
@@ -336,13 +361,19 @@ struct PasswordBody {
 
 async fn change_password(State(st): State<AppState>, user: User, Json(b): Json<PasswordBody>) -> ApiResult<StatusCode> {
     auth::check_password(&b.new)?;
+    let id = user.id;
+    let old: String = st.db.call(move |c| c.query_row("SELECT password_hash FROM users WHERE id = ?1", [id], |r| r.get(0))).await?;
+    let (ok, new, check) = (b.current, b.new, old.clone());
+    let (ok, new) = auth::off_lock(move || (auth::verify_password(&ok, &check), auth::hash_password(&new))).await;
+    if !ok {
+        return Err(ApiError::forbidden("the current password is wrong"));
+    }
     st.db
         .write(move |c| -> ApiResult<()> {
-            let hash: String = c.query_row("SELECT password_hash FROM users WHERE id = ?1", [user.id], |r| r.get(0))?;
-            if !auth::verify_password(&b.current, &hash) {
-                return Err(ApiError::forbidden("the current password is wrong"));
+            // Only if nobody changed it meanwhile.
+            if c.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2 AND password_hash = ?3", params![new, user.id, old])? == 0 {
+                return Err(ApiError::conflict("changed", "the password was changed meanwhile; sign in again"));
             }
-            c.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![auth::hash_password(&b.new), user.id])?;
             // Every other session of this user ends.
             c.execute("DELETE FROM sessions WHERE user_id = ?1", [user.id])?;
             audit(c, &user.actor(), "user.password_changed", None, &format!("user:{}", user.username), json!({}))?;
@@ -364,7 +395,8 @@ async fn create_user(State(st): State<AppState>, user: User, Json(b): Json<NewUs
     user.require_admin()?;
     check_slug(&b.username)?;
     auth::check_password(&b.password)?;
-    let hash = auth::hash_password(&b.password);
+    let password = b.password.clone();
+    let hash = auth::off_lock(move || auth::hash_password(&password)).await;
     st.db
         .write(move |c| -> ApiResult<()> {
             let exists: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE username = ?1)", [&b.username], |r| r.get(0))?;
@@ -417,6 +449,10 @@ async fn update_user(
     if username == user.username && (b.disabled == Some(true) || b.is_admin == Some(false)) {
         return Err(ApiError::conflict("self_lockout", "administrators cannot disable or demote themselves"));
     }
+    let new_hash = match b.password.clone() {
+        Some(p) => Some(auth::off_lock(move || auth::hash_password(&p)).await),
+        None => None,
+    };
     st.db
         .write(move |c| -> ApiResult<()> {
             let id: i64 = c
@@ -433,8 +469,8 @@ async fn update_user(
             if let Some(a) = b.is_admin {
                 c.execute("UPDATE users SET is_admin = ?1 WHERE id = ?2", params![a, id])?;
             }
-            if let Some(p) = &b.password {
-                c.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![auth::hash_password(p), id])?;
+            if let Some(h) = &new_hash {
+                c.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![h, id])?;
                 c.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
             }
             audit(
@@ -459,12 +495,19 @@ struct NewToken {
     expires_in_days: Option<i64>,
 }
 
-fn expiry(days: Option<i64>) -> ApiResult<Option<String>> {
-    match days {
-        None => Ok(None),
-        Some(d) if (1..=3650).contains(&d) => Ok(Some((jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * d)).to_string())),
-        Some(_) => Err(ApiError::invalid("`expires_in_days` must be 1..3650")),
+/// Expiry of a new token: as asked, but never later than the API token that creates it.
+fn expiry(user: &User, days: Option<i64>) -> ApiResult<Option<String>> {
+    let asked = match days {
+        None => None,
+        Some(d) if (1..=3650).contains(&d) => Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * d)),
+        Some(_) => return Err(ApiError::invalid("`expires_in_days` must be 1..3650")),
+    };
+    let parent = user.token_expires_at.as_deref().and_then(|p| p.parse::<jiff::Timestamp>().ok());
+    Ok(match (asked, parent) {
+        (Some(a), Some(p)) => Some(a.min(p)),
+        (a, p) => a.or(p),
     }
+    .map(crate::db::ts))
 }
 
 fn token_rows(c: &Connection, sql: &str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<Value>> {
@@ -493,7 +536,7 @@ async fn list_api_tokens(State(st): State<AppState>, user: User) -> ApiResult<Js
 
 async fn create_api_token(State(st): State<AppState>, user: User, Json(b): Json<NewToken>) -> ApiResult<(StatusCode, Json<Value>)> {
     check_text("name", &b.name, 100)?;
-    let expires = expiry(b.expires_in_days)?;
+    let expires = expiry(&user, b.expires_in_days)?;
     let (token, hash, prefix) = auth::new_token("api");
     let id = st
         .db
@@ -765,7 +808,7 @@ async fn create_app(State(st): State<AppState>, user: User, Path(p): Path<String
 /// Adoption counts for the head version of every consumer in (app, env).
 pub fn adoption_summary(c: &Connection, app: i64, env: i64, stale_after: Duration) -> rusqlite::Result<Value> {
     let h = head(c, app, env)?;
-    let cutoff = (jiff::Timestamp::now() - jiff::SignedDuration::try_from(stale_after).unwrap_or_default()).to_string();
+    let cutoff = crate::db::ago(stale_after);
     let mut s = c.prepare(
         "SELECT COALESCE(a.state, 'pending'), c.last_seen < ?3 FROM consumers c
          LEFT JOIN adoptions a ON a.consumer_id = c.id AND a.version_id = ?4
@@ -1246,7 +1289,7 @@ async fn list_consumers(
         .call(move |c| -> ApiResult<Value> {
             let s = scope(c, &user, &p, &a, &e, Role::Viewer)?;
             let h = head(c, s.app, s.env)?;
-            let cutoff = (jiff::Timestamp::now() - jiff::SignedDuration::try_from(stale_after).unwrap_or_default()).to_string();
+            let cutoff = crate::db::ago(stale_after);
             let mut stmt = c.prepare(
                 "SELECT c.id, c.instance_id, c.app_version, c.schema_version, c.labels, c.first_seen, c.last_seen, rv.seq,
                         a.state, a.reason, a.updated_at, c.last_seen < ?4
@@ -1345,7 +1388,7 @@ async fn create_consumer_token(
     Json(b): Json<NewToken>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     check_text("name", &b.name, 100)?;
-    let expires = expiry(b.expires_in_days)?;
+    let expires = expiry(&user, b.expires_in_days)?;
     let (token, hash, prefix) = auth::new_token("consumer");
     let id = st
         .db

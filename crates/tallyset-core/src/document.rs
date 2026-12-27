@@ -100,6 +100,17 @@ pub fn content_hash(bytes: &[u8]) -> String {
 }
 
 /// Parse a document in the given format into its canonical form.
+/// The parser's message and position, without the source excerpt `toml` adds (it would echo values).
+fn toml_message(text: &str, e: &toml::de::Error) -> String {
+    let at = e.span().map_or(String::new(), |s| {
+        let before = text.get(..s.start).unwrap_or(text);
+        let line = before.matches('\n').count() + 1;
+        let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+        format!(" at line {line}, column {column}")
+    });
+    format!("{}{at}", e.message().trim())
+}
+
 pub fn parse(bytes: &[u8], format: Format) -> Result<Document, DocumentError> {
     if bytes.len() > MAX_DOCUMENT_BYTES {
         return Err(DocumentError::TooLarge { bytes: bytes.len(), limit: MAX_DOCUMENT_BYTES });
@@ -109,7 +120,7 @@ pub fn parse(bytes: &[u8], format: Format) -> Result<Document, DocumentError> {
     let strict: Strict = match format {
         Format::Json => serde_json::from_str(text).map_err(|e| syntax(e.to_string()))?,
         Format::Yaml => noyalib::from_str_with_config(text, &noyalib::ParserConfig::strict()).map_err(|e| syntax(e.to_string()))?,
-        Format::Toml => toml::from_str(text).map_err(|e| syntax(e.to_string()))?,
+        Format::Toml => toml::from_str(text).map_err(|e| syntax(toml_message(text, &e)))?,
     };
     Document::from_value(strict.0)
 }
@@ -217,6 +228,24 @@ impl<'de> de::Deserialize<'de> for Key {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn syntax_errors_do_not_echo_the_document() {
+        let canary = "CANARY-Zq81";
+        let cases: [(&[u8], Format); 6] = [
+            (b"{\"key\": \"CANARY-Zq81\" oops}", Format::Json),
+            (b"key = \"CANARY-Zq81\" oops\n", Format::Toml),
+            (b"key = CANARY-Zq81\n", Format::Toml),
+            (b"key: \"CANARY-Zq81\n", Format::Yaml),
+            (b"key: [CANARY-Zq81\n", Format::Yaml),
+            (b"a: CANARY-Zq81\na: CANARY-Zq81\n", Format::Yaml),
+        ];
+        for (doc, format) in cases {
+            let e = parse(doc, format).unwrap_err().to_string();
+            assert!(!e.contains(canary), "{format:?} error echoes the document: {e}");
+            assert!(e.contains("line"), "{format:?} error lacks a position: {e}");
+        }
+    }
 
     #[test]
     fn same_config_in_three_formats_has_one_hash() {

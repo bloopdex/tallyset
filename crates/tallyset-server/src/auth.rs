@@ -97,6 +97,8 @@ pub struct User {
     pub username: String,
     pub is_admin: bool,
     pub via_session: bool,
+    /// Expiry of the API token that authenticated this request, if it has one.
+    pub token_expires_at: Option<String>,
 }
 
 impl User {
@@ -153,26 +155,31 @@ pub fn cookie<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
 }
 
 /// Look up an unexpired, unrevoked token of `kind` by its plaintext; records its use.
-fn token_row(c: &Connection, kind: &str, token: &str) -> rusqlite::Result<Option<(i64, Option<i64>, Option<i64>, Option<i64>)>> {
+type TokenRow = (i64, Option<i64>, Option<i64>, Option<i64>, Option<String>);
+
+fn token_row(c: &Connection, kind: &str, token: &str) -> rusqlite::Result<Option<TokenRow>> {
     let now = crate::db::now();
     let row = c
         .query_row(
-            "SELECT id, user_id, application_id, environment_id FROM tokens
+            "SELECT id, user_id, application_id, environment_id, expires_at FROM tokens
              WHERE hash = ?1 AND kind = ?2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?3)",
             params![sha256_hex(token), kind, now],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
     if let Some((id, ..)) = row {
-        // shortcut: one write per authenticated request; batch it if measurements show it matters.
-        c.execute("UPDATE tokens SET last_used_at = ?1 WHERE id = ?2", params![now, id])?;
+        // At most once a minute: a write per request would cost a disk sync per request.
+        c.execute(
+            "UPDATE tokens SET last_used_at = ?1 WHERE id = ?2 AND (last_used_at IS NULL OR last_used_at < ?3)",
+            params![now, id, crate::db::ago(std::time::Duration::from_secs(60))],
+        )?;
     }
     Ok(row)
 }
 
 fn active_user(c: &Connection, id: i64, via_session: bool) -> rusqlite::Result<Option<User>> {
     c.query_row("SELECT id, username, is_admin FROM users WHERE id = ?1 AND disabled = 0", [id], |r| {
-        Ok(User { id: r.get(0)?, username: r.get(1)?, is_admin: r.get(2)?, via_session })
+        Ok(User { id: r.get(0)?, username: r.get(1)?, is_admin: r.get(2)?, via_session, token_expires_at: None })
     })
     .optional()
 }
@@ -188,8 +195,9 @@ impl FromRequestParts<AppState> for User {
             return state
                 .db
                 .call(move |c| -> ApiResult<User> {
-                    let (_, user_id, ..) = token_row(c, "api", &token)?.ok_or_else(ApiError::unauthorized)?;
-                    active_user(c, user_id.unwrap_or_default(), false)?.ok_or_else(ApiError::unauthorized)
+                    let (_, user_id, _, _, expires_at) = token_row(c, "api", &token)?.ok_or_else(ApiError::unauthorized)?;
+                    let user = active_user(c, user_id.unwrap_or_default(), false)?.ok_or_else(ApiError::unauthorized)?;
+                    Ok(User { token_expires_at: expires_at, ..user })
                 })
                 .await;
         }
@@ -227,7 +235,7 @@ impl FromRequestParts<AppState> for Consumer {
         state
             .db
             .call(move |c| -> ApiResult<Consumer> {
-                let (id, _, app, env) = token_row(c, "consumer", &token)?.ok_or_else(ApiError::unauthorized)?;
+                let (id, _, app, env, _) = token_row(c, "consumer", &token)?.ok_or_else(ApiError::unauthorized)?;
                 Ok(Consumer {
                     token_id: id,
                     application_id: app.ok_or_else(ApiError::unauthorized)?,
@@ -240,6 +248,11 @@ impl FromRequestParts<AppState> for Consumer {
 
 pub fn constant_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Run CPU-heavy work (Argon2) on the blocking pool, never while holding the database lock.
+pub async fn off_lock<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f).await.expect("hashing task panicked")
 }
 
 #[cfg(test)]

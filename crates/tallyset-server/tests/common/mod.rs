@@ -39,11 +39,15 @@ impl Server {
     }
 
     pub fn start_with(settings: Settings) -> Server {
+        Self::start_with_workers(settings, 2)
+    }
+
+    pub fn start_with_workers(settings: Settings, workers: usize) -> Server {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path()).unwrap();
         admin::bootstrap(&db, "admin", PASSWORD).unwrap();
         let admin = admin::issue_token(&db, "admin", "tests").unwrap();
-        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(workers).build().unwrap();
         let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let addr = listener.local_addr().unwrap();
         let app = tallyset_server::router(AppState::new(db, settings), None);

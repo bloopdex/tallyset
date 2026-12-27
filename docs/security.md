@@ -21,12 +21,13 @@ directory is created 0700 on Unix).
 | Threat | Control | Evidence |
 |---|---|---|
 | A secret is published in clear | Schema fields marked `x-tallyset-secret` accept only `secret://` references; validation fails otherwise. | `core::schema` tests, CLI test with `plain-text-key` |
-| Values leak through errors, logs, audit or diffs | Validation reports carry pointers and rules, never values; request logs carry method, path, status and timing only; audit details carry identifiers and messages; diffs mask secret fields. | `invalid_documents_are_refused_without_echoing_values`, `diffs_mask_secret_references`, CLI test scanning the server log for password, tokens and values |
+| Values leak through errors, logs, audit or diffs | Validation reports carry pointers and rules, never values; syntax errors carry a position, never the source line; request logs carry method, path, status and timing only; audit details carry identifiers and messages; diffs mask secret fields. | `invalid_documents_are_refused_without_echoing_values`, `diffs_mask_secret_references`, CLI test scanning the server log for password, tokens and values |
+| A leaked short-lived token minting a permanent one | A token created with an API token never outlives it. | `a_token_cannot_create_a_longer_lived_token` |
 | Stolen consumer token | Reads one application's configuration in one environment and reports adoption; nothing else. Revocable. | `consumer_tokens_are_scoped_and_revocable` |
 | Cross-project discovery | No access answers 404, like a project that does not exist. | `access_control_across_projects_and_roles` |
 | Privilege escalation | Roles viewer < maintainer < approver < owner per project; protected environments need approver; administration needs the admin flag. | same |
 | CSRF from another site | `SameSite=Strict` cookie and a CSRF token header on every state-changing request with a session. | `sessions_need_csrf_for_writes_and_end_on_logout` |
-| Password guessing | 10 attempts per 5 minutes per user and address; Argon2id. | `login_is_rate_limited_per_user_and_address` |
+| Password guessing and spraying | 10 attempts per 5 minutes per user and address, 100 per address; Argon2id, computed outside the database lock; failed attempts are audited (names that are no user are recorded as `unknown-user`, since people type passwords into the username field). | `login_is_rate_limited_per_user_and_address` |
 | Request flooding | Per-address request limit (default 6000/min). | access middleware |
 | Interception | Plain HTTP refused off loopback unless explicitly behind a TLS proxy; TLS via rustls. | `serve_refuses_plain_http_off_loopback` |
 | Clickjacking, script injection in the dashboard | CSP `default-src 'self'` without inline scripts, `X-Frame-Options: DENY`, `nosniff`, React escaping. | `security_headers_are_set` |

@@ -1,0 +1,64 @@
+# Benchmarks
+
+## How to reproduce
+
+```sh
+cargo test --release -p tallyset-server --test bench -- --ignored --nocapture
+TALLYSET_BENCH_CONSUMERS=2000 cargo test --release -p tallyset-server --test bench -- --ignored --nocapture
+```
+
+The benchmark (`crates/tallyset-server/tests/bench.rs`) starts the server in-process on a loopback
+socket with a fresh database in the temporary directory, the rate limit off, and one Tokio worker
+per CPU. The clients are threads in the same process opening a new HTTP/1.1 connection per
+request, so client and server share the CPU. Durability is the production setting
+(`synchronous=FULL`: every committed write is synced to disk).
+
+What it measures:
+
+1. **Publish**: 200 sequential publishes by one operator (parse, validate, canonical form, hash,
+   compare-and-swap, durable commit, notification).
+2. **Fan-out**: N consumers wait in a long poll; one publish; time from the start of the publish
+   request until each consumer has the new version.
+3. **Adoption reports**: every consumer reports delivered, applied, confirmed (3N reports) from 16
+   client threads.
+4. **Immediate polls**: 1,600 polls that answer at once (a consumer catching up) from 16 threads.
+5. **Consumer list**: the dashboard's query for all N consumers of one environment.
+
+## Results for v1.0.0
+
+Intel Core i5-14400F (16 logical CPUs), 16 GB, NVMe SSD, Windows 11, Rust 1.99.1, N = 500.
+
+| Measure | p50 ms | p95 ms | p99 ms | max ms | throughput |
+|---|---|---|---|---|---|
+| Publish (200 sequential) | 1.7 | 2.9 | 3.9 | 4.1 | |
+| Publish → delivered to all 500 waiting consumers | 36.5 | 63.7 | 67.4 | 68.6 | |
+| Adoption report (1,500 reports, 16 clients) | 18.3 | 24.4 | 27.5 | 34.3 | 837/s |
+| Immediate poll (1,600 requests, 16 clients) | 3.0 | 4.3 | 5.4 | 7.3 | 5,246/s |
+| Consumer list, 500 consumers | 7.9 | 9.4 | 9.9 | 9.9 | |
+
+### The first measurement, and what changed
+
+The first run on the same machine, before release, made two writes per poll (the token's
+last-used time and the consumer's last-seen time), each a synced commit:
+
+| Measure | p50 ms | p99 ms | max ms | throughput |
+|---|---|---|---|---|
+| Publish → delivered to all 500 | 260.0 | 512.4 | 518.8 | |
+| Adoption report | 32.0 | 46.5 | 51.0 | 487/s |
+| Immediate poll | 31.8 | 72.8 | 120.1 | 463/s |
+
+Both writes now happen only when the stored time is older than a minute (token) or five seconds
+(consumer). Staleness is measured in minutes, so the precision lost does not matter.
+
+## What this means for sizing
+
+- **Long polls are cheap while waiting**: no database work until a publish wakes them. A fleet of
+  N instances polling with the SDK's 25-second wait costs about N/25 requests per second at rest:
+  10,000 instances ≈ 400 polls/s, well below the measured 5,000/s.
+- **Reports are the write path**: each is a durable commit (≈1.2 ms of serialized database time).
+  A rollout to 10,000 instances produces 30,000 reports; at the measured rate, about 36 seconds of
+  database time spread over the rollout.
+- **Publishing is not the bottleneck** for any human-driven rate.
+
+These are single-machine numbers with client and server sharing the CPU. Measure on your own
+hardware before relying on them; the command above is all it takes.

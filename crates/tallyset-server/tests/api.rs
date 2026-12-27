@@ -1,7 +1,7 @@
 mod common;
 
 use common::{PASSWORD, Server};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -384,6 +384,33 @@ fn login_is_rate_limited_per_user_and_address() {
         last = s.req("POST", "/api/v1/session", None, Some(json!({"username": "admin", "password": "wrong password!!"}))).status;
     }
     assert_eq!(last, 429);
+    // Failed attempts are in the audit log; a name that is no user is not recorded (it may be a password).
+    let login = |u: &str| s.req("POST", "/api/v1/session", None, Some(json!({"username": u, "password": "wrong password!!"}))).status;
+    assert_eq!(login("hunter2-typed-in-the-wrong-box"), 401);
+    let audit = s.get("/api/v1/audit?limit=200", &s.admin);
+    let failed: Vec<&Value> = audit.body["events"].as_array().unwrap().iter().filter(|e| e["action"] == "session.login_failed").collect();
+    assert!(failed.iter().any(|e| e["actor"] == "user:admin"), "{}", audit.text);
+    assert!(failed.iter().any(|e| e["actor"] == "unknown-user"), "{}", audit.text);
+    assert!(!audit.text.contains("hunter2"));
+    // Oversized or malformed names are refused without being looked up or stored.
+    assert_eq!(login(&"x".repeat(1 << 20)), 401);
+    assert_eq!(login("Ünïcode name"), 401);
+    // Spraying many names from one address is limited too (invalid names count, and skip the hashing).
+    assert!((0..120).map(|i| login(&format!("User-{i}"))).any(|status| status == 429));
+}
+
+#[test]
+fn a_token_cannot_create_a_longer_lived_token() {
+    let s = Server::start();
+    let short = s.post("/api/v1/tokens", &s.admin, json!({"name": "ci", "expires_in_days": 1}));
+    assert_eq!(short.status, 201, "{}", short.text);
+    let short = short.body["token"].as_str().unwrap().to_string();
+    let child = s.post("/api/v1/tokens", &short, json!({"name": "forever"}));
+    assert_eq!(child.status, 201, "{}", child.text);
+    let list = s.get("/api/v1/tokens", &s.admin);
+    let expiry = |name: &str| list.body["tokens"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap()["expires_at"].clone();
+    assert!(expiry("ci").is_string());
+    assert_eq!(expiry("forever"), expiry("ci"));
 }
 
 #[test]

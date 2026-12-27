@@ -39,7 +39,7 @@ async fn metrics(State(st): State<AppState>, user: User) -> ApiResult<impl IntoR
     let gauges = st
         .db
         .call(move |c| -> rusqlite::Result<(i64, i64, i64, Vec<(String, i64)>)> {
-            let cutoff = (jiff::Timestamp::now() - jiff::SignedDuration::try_from(stale).unwrap_or_default()).to_string();
+            let cutoff = crate::db::ago(stale);
             let consumers = c.query_row("SELECT COUNT(*) FROM consumers", [], |r| r.get(0))?;
             let stale = c.query_row("SELECT COUNT(*) FROM consumers WHERE last_seen < ?1", [cutoff], |r| r.get(0))?;
             let versions = c.query_row("SELECT COUNT(*) FROM versions", [], |r| r.get(0))?;

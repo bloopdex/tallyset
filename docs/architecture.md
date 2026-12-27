@@ -63,7 +63,7 @@ not change state; a report must carry the version's content hash.
 SQLite through `rusqlite` with the bundled library: WAL journal, `synchronous=FULL`, foreign keys
 on, an integrity check at start, migrations tracked in `user_version`, each in a transaction and
 preceded by an automatic `VACUUM INTO` backup. One connection behind a mutex serves all requests;
-measured limits are in [benchmarks.md](benchmarks.md) when published.
+measured limits are in [benchmarks.md](benchmarks.md).
 
 ## Dashboard
 

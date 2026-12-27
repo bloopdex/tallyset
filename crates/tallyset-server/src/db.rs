@@ -138,13 +138,31 @@ fn restrict_dir(dir: &Path) {
 #[cfg(not(unix))]
 fn restrict_dir(_: &Path) {}
 
+/// Fixed-width UTC timestamp (microseconds), so stored times compare correctly as strings.
+pub fn ts(t: jiff::Timestamp) -> String {
+    format!("{t:.6}")
+}
+
 pub fn now() -> String {
-    jiff::Timestamp::now().to_string()
+    ts(jiff::Timestamp::now())
+}
+
+/// The time `d` ago, as [`ts`].
+pub fn ago(d: std::time::Duration) -> String {
+    ts(jiff::Timestamp::now() - jiff::SignedDuration::try_from(d).unwrap_or_default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamps_are_fixed_width_and_sort_as_strings() {
+        let t = |s: &str| ts(s.parse().unwrap());
+        assert_eq!(t("2026-01-01T00:00:05Z"), "2026-01-01T00:00:05.000000Z");
+        assert!(t("2026-01-01T00:00:05Z") < t("2026-01-01T00:00:05.3Z"));
+        assert_eq!(now().len(), 27);
+    }
 
     #[test]
     fn migrates_once_and_refuses_newer_schemas() {
