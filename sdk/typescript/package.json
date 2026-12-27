@@ -1,6 +1,6 @@
 {
   "name": "@tallyset/sdk",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "Tallyset TypeScript SDK: receive typed runtime configuration and report its adoption",
   "license": "Apache-2.0",
   "type": "module",

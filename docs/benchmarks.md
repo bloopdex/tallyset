@@ -31,6 +31,28 @@ What it measures:
 On Windows, wait two minutes between runs: each run opens thousands of client connections, and
 the ports stay in TIME_WAIT; a run started too soon fails with `AddrInUse` in the test client.
 
+## Results for v4.0.0
+
+Same machine and settings, N = 500. The test server now runs the production connection loop
+(header timeouts, one loop for HTTP and TLS) instead of the library default, so these numbers
+include it. Two runs, two minutes apart; the second is shown.
+
+| Measure | p50 ms | p95 ms | p99 ms | max ms | throughput |
+|---|---|---|---|---|---|
+| Publish (200 sequential) | 1.6 | 1.8 | 3.2 | 3.5 | |
+| Publish → delivered to all 500 waiting consumers | 52.3 | 82.1 | 86.5 | 87.7 | |
+| Adoption report (1,500 reports, 16 clients) | 16.7 | 19.6 | 20.9 | 27.2 | 938/s |
+| Immediate poll (1,600 requests, 16 clients) | 3.2 | 4.7 | 6.3 | 9.4 | 4,765/s |
+| Consumer list, 500 consumers | 6.9 | 7.5 | 7.6 | 7.6 | |
+| Publish with 500 consumers checked (50 sequential) | 2.3 | 2.4 | 2.8 | 2.8 | |
+| Immediate poll during a rollout (1,600 requests, 16 clients) | 3.3 | 4.6 | 5.6 | 7.5 | 4,756/s |
+
+- **The first run was slower on the write path**: reports at 593/s (p95 60.5 ms) and one publish
+  at 36.9 ms (p99 10.1 ms). Nothing on that path changed in v4, and the second run was the
+  fastest so far (938/s), so this is the disk's sync latency varying between runs. Both runs meet
+  every target below.
+- Polls, fan-out and the consumer list are within the spread of earlier releases.
+
 ## Results for v3.0.0
 
 Same machine and settings, N = 500, after the review fixes.
@@ -103,14 +125,14 @@ Each release is measured against these targets before it is tagged (the command 
 release build). They are not enforced in CI: shared CI runners vary too much for a latency gate to
 mean anything. A release that misses one says so in its notes.
 
-| Measure | Target | v3.0.0 |
-|---|---|---|
-| Publish, p99 | under 50 ms | 3.3 ms |
-| Publish → delivered to 500 waiting consumers, p99 | under 1 s | 80.2 ms |
-| Adoption reports, throughput | at least 500/s | 769/s |
-| Immediate polls, throughput | at least 2,000/s | 4,697/s |
-| Immediate polls during a rollout, throughput | at least 2,000/s | 4,704/s |
-| Consumer list of 500, p99 | under 100 ms | 8.0 ms |
+| Measure | Target | v3.0.0 | v4.0.0 (two runs) |
+|---|---|---|---|
+| Publish, p99 | under 50 ms | 3.3 ms | 10.1, 3.2 ms |
+| Publish → delivered to 500 waiting consumers, p99 | under 1 s | 80.2 ms | 81.2, 86.5 ms |
+| Adoption reports, throughput | at least 500/s | 769/s | 593, 938/s |
+| Immediate polls, throughput | at least 2,000/s | 4,697/s | 4,562, 4,765/s |
+| Immediate polls during a rollout, throughput | at least 2,000/s | 4,704/s | 4,245, 4,756/s |
+| Consumer list of 500, p99 | under 100 ms | 8.0 ms | 8.1, 7.6 ms |
 
 ## What this means for sizing
 

@@ -9,11 +9,11 @@ Nothing is marked done without evidence (test output, CI run, release URL). The
 Research, product definition, architecture proposal, ADR-001…006, verdict BUILD (narrowed).
 Approved by the owner, and the name chosen (ADR-007).
 
-## Phase 1: Foundation
+## Phase 1: Foundation (done)
 Repository, Rust workspace, axum server, SQLite with forward-only migrations and a backup before
 each migration, JSON logs, error model, API conventions, CI, test infrastructure, documentation.
 
-## Phase 2: Core MVP → v1.0.0
+## Phase 2: Core MVP → v1.0.0 (released: [v1.0.0](https://github.com/bloopdex/tallyset/releases/tag/v1.0.0))
 Registry (projects, applications, environments, members); schemas; validation; immutable versions;
 publish with compare-and-swap; history; diffs; consumer registration and tokens; desired version;
 long-poll retrieval; adoption states and reports; rollback; audit; CLI; Rust and TypeScript SDKs;
@@ -21,7 +21,7 @@ OpenAPI document; dashboard v1.
 **Acceptance:** an operator publishes a version and sees, per instance, whether it was delivered,
 applied, confirmed, rejected or failed, and why, from both the CLI and the dashboard.
 
-## Phase 3: Reliability → v2.0.0
+## Phase 3: Reliability → v2.0.0 (released: [v2.0.0](https://github.com/bloopdex/tallyset/releases/tag/v2.0.0))
 Promotion between environments (`x-tallyset-scope: environment` fields stay per environment);
 schema compatibility analysis and per-consumer compatibility checks before publish; missed-update
 recovery and adoption history views; diagnostics (`tallyset doctor`); Prometheus metrics; online
@@ -30,7 +30,7 @@ moved to Phase 4, where approvals need it.)
 **Acceptance:** a change is checked against the schemas its consumers declared before it is
 published, and the recovery paths are tested.
 
-## Phase 4: Progressive delivery → v3.0.0
+## Phase 4: Progressive delivery → v3.0.0 (released: [v3.0.0](https://github.com/bloopdex/tallyset/releases/tag/v3.0.0))
 Rollouts: consumer groups by labels, deterministic percentage buckets, scheduled starts, rollout
 status, failure thresholds with automatic pause or rollback, approvals, pause/resume, audit.
 Finer RBAC: who may approve, start or stop a rollout in which environment.

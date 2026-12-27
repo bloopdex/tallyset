@@ -48,7 +48,10 @@ failed to adopt it, and why.*
   every change.
 - **One binary, one file.** Rust server with SQLite. A backup is taken automatically before any
   schema migration; `tallyset admin backup` copies a running database and verifies the copy, and
-  `tallyset admin restore` verifies before replacing anything.
+  `tallyset admin restore` verifies before replacing anything. Adoption history can be pruned
+  after a retention period; the audit log exports as JSON Lines.
+- **Runs anywhere.** Archives for Linux, Windows and macOS, and a non-root container image
+  (`ghcr.io/bloopdex/tallyset`). Every page of the dashboard is checked against WCAG 2.1 AA.
 
 Out of scope, on purpose: feature flags and experiments, secret storage, building configuration
 from code (that is ConfigLang's job; Tallyset takes the JSON Schema it produces), and service
@@ -94,7 +97,7 @@ security, testing, decisions (ADRs) and the roadmap.
 
 ## Status
 
-Current release: 3.0.0. Next: hardening (4.0.0). See [CHANGELOG.md](CHANGELOG.md) and
+Current release: 4.0.0. Maintenance: security fixes and compatible improvements, under the [stability policy](docs/api/stability.md). See [CHANGELOG.md](CHANGELOG.md) and
 the [roadmap](docs/roadmap.md).
 
 ## License

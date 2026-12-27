@@ -5,6 +5,89 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-27
+
+Hardening:
+- an independent security review of the whole server, with its findings fixed;
+- fuzzing and hostile-input tests of every parser;
+- upgrades tested from every earlier release;
+- retention and audit export for long-running servers;
+- a container image;
+- every dashboard page checked for accessibility in both color schemes;
+- a written API stability policy.
+
+### Upgrading from 3.x
+- **Database migration 3** adds the `retention_runs` table and a `parent_id` column to tokens. It
+  also allows adoption history to be deleted, but only before the cutoff of a recorded retention
+  run. The migration runs at start, in one transaction, after the automatic
+  `tallyset.db.pre-migration-2-<time>` backup. Existing data is untouched; CI tests upgrades from
+  the 1.0.0, 2.0.0 and 3.0.0 binaries. A 3.x server refuses the migrated database, so keep the
+  backup if you may need to go back.
+- **Consumer tokens for a protected environment** are now minted and revoked by approvers and
+  owners only; maintainers get 403. Tokens already issued keep working.
+- **At most 10,000 live instances per application environment** by default. Registering another
+  answers `409 instance_limit`; instances already known re-register as usual. Raise the limit with
+  `serve --max-instances N`.
+- **Labels and `app_version` with control characters are refused** (`422`). Report reasons have
+  their control characters removed, except line breaks and tabs. Environment and application names
+  are checked like project names.
+- **Revoking an API token also revokes the tokens made with it**, and the tokens those made.
+  - An administrator's password reset revokes that user's API tokens as well as their sessions.
+  - So does `admin bootstrap` on an existing user.
+  - Changing your own password still keeps your tokens.
+- **Connections**: each request's headers must arrive within 30 seconds, and a keep-alive
+  connection idle that long is closed, with or without TLS. Clients reconnect as usual; the SDKs
+  and long polls are not affected.
+- **Behind a reverse proxy**, pass `--trusted-proxy <proxy address>` and have the proxy set
+  `X-Forwarded-For`. Rate limits and login limits then apply to each client rather than to
+  everyone at once ([operations](https://github.com/bloopdex/tallyset/blob/main/docs/operations.md#behind-a-reverse-proxy)).
+- **SDKs need no change.**
+- Embedders of the server library: `Settings` has two new fields, `trusted_proxies` and
+  `max_instances`. `serve_tls` is replaced by `serve_connections` (plain HTTP or TLS).
+
+### Added
+- **Retention** ([ADR-009](https://github.com/bloopdex/tallyset/blob/main/docs/adr/009-retention.md)):
+  `tallyset admin prune --older-than-days N [--dry-run]` and `POST /api/v1/admin/prune` remove
+  per-instance adoption history older than N days (at least 31), and instances gone since then.
+  Versions, schemas, rollouts and the audit log are never pruned. Each run is recorded and audited.
+- **Audit export**: `tallyset audit --export [--after ID]` writes JSON Lines, oldest first, so you
+  can ship the audit log to another system incrementally. Both audit endpoints accept `?after=ID`.
+- **Container image** `ghcr.io/bloopdex/tallyset`, with the dashboard included
+  ([operations](https://github.com/bloopdex/tallyset/blob/main/docs/operations.md#container)):
+  - distroless base, runs as a non-root user (uid 65532);
+  - data in `/data`;
+  - plain HTTP still refused unless you ask for it.
+- `serve --trusted-proxy IP` and `serve --max-instances N`.
+- `Strict-Transport-Security` when Tallyset terminates TLS itself.
+- An [API stability and deprecation policy](https://github.com/bloopdex/tallyset/blob/main/docs/api/stability.md)
+  and an [accessibility statement](https://github.com/bloopdex/tallyset/blob/main/docs/accessibility.md).
+
+### Security
+Fixed from the independent review (details in the
+[improvement log](https://github.com/bloopdex/tallyset/blob/main/docs/project/improvement-log.md)):
+- Password hashing is limited to two hashes per CPU at a time, so a burst of logins cannot exhaust
+  memory.
+- Behind a proxy, ten wrong passwords for one user locked that user out for everyone (fixed by
+  `--trusted-proxy`).
+- A consumer token could register unlimited invented instances.
+- Slow or idle clients could hold connections indefinitely.
+- Account recovery left API tokens working, and the tokens a token had made survived its
+  revocation.
+- Diffs could show a `secret://` reference for a secret field marked inside `$ref`, `allOf` or
+  `additionalProperties`. Every reference is now hidden.
+- Terminal escape sequences could reach the CLI through instance reports and names.
+- A restored backup is now refused unless every history trigger is present as the migrations
+  wrote it.
+- Backups are written readable by their owner only.
+
+### Testing
+- Fuzzing (cargo-fuzz) in CI, of document parsing and of schema compilation and validation.
+- Hostile-input and property tests: deep nesting, alias bombs, huge and malformed input,
+  backtracking patterns, and schemas that try to fetch references. A corpus of real-shaped
+  documents.
+- In CI, an upgrade test from every earlier release's binary, and a test of the container image.
+- Every dashboard page checked against WCAG 2.1 AA in both the light and the dark color scheme.
+
 ## [3.0.0] - 2026-12-27
 
 Progressive delivery: a new version goes to a growing share of an environment's instances, each
@@ -169,7 +252,8 @@ confirmed healthy, or rejected and why.
 - The TypeScript SDK is not yet on npm; build it from the release's source.
 - No container image yet.
 
-[Unreleased]: https://github.com/bloopdex/tallyset/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/bloopdex/tallyset/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/bloopdex/tallyset/compare/v3.0.0...v4.0.0
 [3.0.0]: https://github.com/bloopdex/tallyset/compare/v2.0.0...v3.0.0
 [2.0.0]: https://github.com/bloopdex/tallyset/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/bloopdex/tallyset/releases/tag/v1.0.0
