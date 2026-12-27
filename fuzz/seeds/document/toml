@@ -1,0 +1,7 @@
+2port = 8080
+mode = "safe"
+hosts = ["a", "b"]
+
+[db]
+url = "secret://vault/db"
+pool = 4.5

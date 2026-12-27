@@ -1,0 +1,32 @@
+# Coverage-guided fuzzing (cargo-fuzz, libFuzzer; Linux and nightly Rust). See docs/testing.md.
+[package]
+name = "tallyset-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+tallyset-core = { path = "../crates/tallyset-core" }
+
+# Not part of the main workspace: it needs nightly and libFuzzer.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "document"
+path = "fuzz_targets/document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "schema"
+path = "fuzz_targets/schema.rs"
+test = false
+doc = false
+bench = false

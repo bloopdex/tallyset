@@ -1,0 +1,8 @@
+port: 443
+mode: fast
+ratio: 0.25
+hosts: [api.internal, db-1]
+db:
+  url: secret://vault/db/url
+  pool: 4
+endpoint: https://api.example.com/v1

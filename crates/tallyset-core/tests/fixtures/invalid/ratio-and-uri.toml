@@ -1,0 +1,4 @@
+port = 80
+mode = "safe"
+ratio = 1.5
+endpoint = "not a uri"

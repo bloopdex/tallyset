@@ -1,0 +1,7 @@
+port = 65535
+mode = "safe"
+ratio = 1.0
+hosts = []
+
+[db]
+url = "secret://env/DATABASE_URL"

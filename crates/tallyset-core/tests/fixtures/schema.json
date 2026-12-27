@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["port", "mode"],
+  "additionalProperties": false,
+  "properties": {
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "mode": { "enum": ["safe", "fast"] },
+    "ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+    "hosts": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9.-]+$" }, "maxItems": 8 },
+    "db": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": { "type": "string", "x-tallyset-secret": true },
+        "pool": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "endpoint": { "type": "string", "format": "uri", "x-tallyset-scope": "environment" }
+  }
+}

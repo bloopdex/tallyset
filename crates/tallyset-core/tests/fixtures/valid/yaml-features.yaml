@@ -1,0 +1,4 @@
+# Comments, anchors and quoted keys are fine.
+"port": 1
+mode: &m safe
+hosts: &h [a]
