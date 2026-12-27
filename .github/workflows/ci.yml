@@ -38,6 +38,42 @@ jobs:
       - run: rustup toolchain install 1.89 --profile minimal
       - run: cargo +1.89 check --workspace --all-targets --locked
 
+  # Coverage-guided fuzzing of the parsers and the schema code (fuzz/): a short run on every push. A crash or a
+  # hang fails the build, and the input that caused it is kept as an artifact.
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo +nightly install cargo-fuzz --locked
+      - name: Fuzz each target for two minutes
+        run: |
+          for t in document schema; do
+            mkdir -p fuzz/corpus/$t
+            cargo +nightly fuzz run $t fuzz/corpus/$t fuzz/seeds/$t -- -max_total_time=120 -timeout=10 -rss_limit_mb=2048
+          done
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+
+  # Data written by every earlier release is opened, migrated and served by this build.
+  upgrade:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build -p tallyset-cli
+      - run: scripts/upgrade-test.sh target/debug/tallyset 1.0.0 2.0.0 3.0.0
+
+  # The container image builds and passes its smoke test (scripts/image-test.sh).
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t tallyset:ci .
+      - run: scripts/image-test.sh tallyset:ci
+
   supply-chain:
     runs-on: ubuntu-24.04
     steps:

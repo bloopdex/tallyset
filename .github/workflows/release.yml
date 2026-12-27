@@ -145,3 +145,27 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag
           --title "Tallyset ${{ needs.check.outputs.version }}" --notes-file dist/notes.md
           dist/tallyset-* dist/SHA256SUMS
+
+  # The container image, for a tag only, after the release exists. CI's `image` job has built and smoke-tested
+  # it already; it is built and tested again here from the tagged source before anything is pushed.
+  image:
+    if: github.event_name == 'push'
+    needs: [check, github-release]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build, test and push to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build --label "org.opencontainers.image.version=$VERSION" -t "$image:$VERSION" -t "$image:latest" .
+          scripts/image-test.sh "$image:$VERSION"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image:$VERSION"
+          docker push "$image:latest"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$image:$VERSION"
