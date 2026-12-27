@@ -44,12 +44,15 @@ fn consumer_row(c: &Connection, who: &Consumer, instance: &str) -> ApiResult<i64
 
 async fn register(State(st): State<AppState>, who: Consumer, Json(b): Json<RegisterRequest>) -> ApiResult<Json<RegisterResponse>> {
     check_instance(&b.instance_id)?;
-    if b.labels.len() > 32 || b.labels.iter().any(|(k, v)| k.is_empty() || k.len() > 128 || v.len() > 128) {
-        return Err(ApiError::invalid("at most 32 labels, keys 1..128 and values up to 128 bytes"));
+    if b.labels.len() > 32
+        || b.labels.iter().any(|(k, v)| k.is_empty() || k.len() > 128 || v.len() > 128 || format!("{k}{v}").chars().any(char::is_control))
+    {
+        return Err(ApiError::invalid("at most 32 labels, keys 1..128 and values up to 128 bytes, without control characters"));
     }
-    if b.app_version.as_ref().is_some_and(|v| v.len() > 128) {
+    if b.app_version.as_ref().is_some_and(|v| v.len() > 128 || v.chars().any(char::is_control)) {
         return Err(ApiError::invalid("`app_version` is at most 128 bytes"));
     }
+    let (stale_after, max_instances) = (st.settings.stale_after, st.settings.max_instances);
     let resp = st
         .db
         .write(move |c| -> ApiResult<RegisterResponse> {
@@ -70,6 +73,18 @@ async fn register(State(st): State<AppState>, who: Consumer, Json(b): Json<Regis
                     id
                 }
                 None => {
+                    // A consumer token cannot flood an environment with invented instances.
+                    let live: u32 = c.query_row(
+                        "SELECT COUNT(*) FROM consumers WHERE application_id = ?1 AND environment_id = ?2 AND last_seen >= ?3",
+                        params![who.application_id, who.environment_id, crate::db::ago(stale_after)],
+                        |r| r.get(0),
+                    )?;
+                    if live >= max_instances {
+                        return Err(ApiError::conflict(
+                            "instance_limit",
+                            format!("this environment already has {live} live instances, the limit (serve --max-instances)"),
+                        ));
+                    }
                     c.execute(
                         "INSERT INTO consumers (application_id, environment_id, instance_id, app_version, schema_version, labels, first_seen, last_seen)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
@@ -153,6 +168,7 @@ async fn report(State(st): State<AppState>, who: Consumer, Json(mut b): Json<Rep
     check_instance(&b.instance_id)?;
     if let Some(r) = &mut b.reason {
         truncate(r, protocol::MAX_REASON_BYTES);
+        r.retain(|c| !c.is_control() || c == '\n' || c == '\t');
     }
     let resp = st
         .db

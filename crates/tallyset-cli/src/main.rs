@@ -155,6 +155,13 @@ struct ServeArgs {
     /// Requests per minute per client address (0 = unlimited).
     #[arg(long, default_value_t = 6000)]
     rate_limit: u32,
+    /// Address of a reverse proxy whose X-Forwarded-For header names the client, for rate limits and
+    /// logs (repeatable; comma-separated in the environment variable).
+    #[arg(long, env = "TALLYSET_TRUSTED_PROXY", value_delimiter = ',')]
+    trusted_proxy: Vec<std::net::IpAddr>,
+    /// Live instances allowed per application environment; registering more is refused.
+    #[arg(long, default_value_t = 10_000)]
+    max_instances: u32,
 }
 
 #[derive(Subcommand)]
@@ -600,6 +607,8 @@ fn run(cli: Cli) -> R<()> {
                 settings: tallyset_server::Settings {
                     stale_after: Duration::from_secs(a.stale_after),
                     rate_limit_per_minute: a.rate_limit,
+                    trusted_proxies: a.trusted_proxy,
+                    max_instances: a.max_instances,
                     ..tallyset_server::Settings::default()
                 },
             };
@@ -1231,7 +1240,8 @@ fn read_doc(path: &PathBuf) -> R<Value> {
 
 fn s(v: &Value) -> String {
     match v {
-        Value::String(x) => x.clone(),
+        // Text from consumers and other users reaches a terminal: no escape sequences, no line breaks.
+        Value::String(x) => x.chars().map(|c| if c.is_control() { ' ' } else { c }).collect(),
         Value::Null => String::new(),
         other => other.to_string(),
     }

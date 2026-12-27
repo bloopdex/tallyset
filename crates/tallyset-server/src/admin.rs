@@ -19,6 +19,7 @@ pub fn bootstrap(db: &Db, username: &str, password: &str) -> Result<bool, String
             Some(id) => {
                 tx.execute("UPDATE users SET password_hash = ?1, is_admin = 1, disabled = 0 WHERE id = ?2", params![hash, id])?;
                 tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+                tx.execute("UPDATE tokens SET revoked_at = ?1 WHERE user_id = ?2 AND revoked_at IS NULL", params![now(), id])?;
                 false
             }
             None => {

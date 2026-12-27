@@ -42,11 +42,21 @@ pub struct Settings {
     pub rate_limit_per_minute: u32,
     /// How often open rollouts are evaluated.
     pub rollout_tick: Duration,
+    /// Reverse proxies whose X-Forwarded-For names the client (rate limits, logs). Empty: none.
+    pub trusted_proxies: Vec<std::net::IpAddr>,
+    /// Live (not stale) instances one environment of one application may have; more are refused.
+    pub max_instances: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { stale_after: Duration::from_secs(150), rate_limit_per_minute: 6000, rollout_tick: Duration::from_secs(1) }
+        Settings {
+            stale_after: Duration::from_secs(150),
+            rate_limit_per_minute: 6000,
+            rollout_tick: Duration::from_secs(1),
+            trusted_proxies: Vec::new(),
+            max_instances: 10_000,
+        }
     }
 }
 
@@ -96,7 +106,12 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
 }
 
 /// Per-address rate limit and one structured log line per request (path without query string).
-async fn access(State(state): State<AppState>, req: Request, next: Next) -> Response {
+async fn access(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    if let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>().copied()
+        && let Some(client) = forwarded_client(&state.settings.trusted_proxies, peer.ip(), req.headers())
+    {
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::new(client, peer.port())));
+    }
     let addr = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
     let limit = state.settings.rate_limit_per_minute;
     state.metrics.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -156,17 +171,16 @@ pub async fn serve(opts: ServeOptions) -> Result<(), String> {
     let db = Db::open(&opts.data_dir).map_err(|e| e.to_string())?;
     let state = AppState::new(db, opts.settings.clone());
     tokio::spawn(rollout::clock(state.clone()));
-    let app = router(state, opts.web_dir.clone());
+    let mut app = router(state, opts.web_dir.clone());
+    if tls.is_some() {
+        // Behind a proxy, the proxy decides this.
+        app =
+            app.layer(SetResponseHeaderLayer::overriding(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000")));
+    }
     let listener = tokio::net::TcpListener::bind(opts.listen).await.map_err(|e| format!("cannot listen on {}: {e}", opts.listen))?;
     let scheme = if tls.is_some() { "https" } else { "http" };
     tracing::info!(address = %format!("{scheme}://{}", listener.local_addr().map_err(|e| e.to_string())?), dashboard = opts.web_dir.is_some(), "tallyset serving");
-    match tls {
-        None => axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-            .with_graceful_shutdown(shutdown())
-            .await
-            .map_err(|e| e.to_string()),
-        Some(cfg) => serve_tls(listener, app, cfg).await,
-    }
+    serve_connections(listener, app, tls).await
 }
 
 async fn shutdown() {
@@ -208,32 +222,74 @@ pub fn tls_config(cert: &std::path::Path, key: &std::path::Path) -> Result<Arc<r
     Ok(Arc::new(cfg))
 }
 
-pub async fn serve_tls(listener: tokio::net::TcpListener, app: Router, cfg: Arc<rustls::ServerConfig>) -> Result<(), String> {
-    use hyper_util::rt::TokioIo;
+/// Accept connections until shutdown, with or without TLS. Each request's headers must arrive within
+/// 30 s, which also closes keep-alive connections idle that long; a long poll is unaffected, since its
+/// headers arrived at once.
+async fn serve_connections(listener: tokio::net::TcpListener, app: Router, tls: Option<Arc<rustls::ServerConfig>>) -> Result<(), String> {
+    use hyper_util::rt::{TokioIo, TokioTimer};
     use hyper_util::service::TowerToHyperService;
     use tower::ServiceExt;
-    let acceptor = tokio_rustls::TlsAcceptor::from(cfg);
+    let acceptor = tls.map(tokio_rustls::TlsAcceptor::from);
     let stop = shutdown();
     tokio::pin!(stop);
     loop {
         let (tcp, peer) = tokio::select! {
             r = listener.accept() => match r {
                 Ok(x) => x,
-                Err(e) => { tracing::warn!(error = %e, "accept failed"); continue; }
+                // Out of file descriptors, say: wait instead of spinning.
+                Err(e) => { tracing::warn!(error = %e, "accept failed"); tokio::time::sleep(Duration::from_millis(50)).await; continue; }
             },
             _ = &mut stop => return Ok(()),
         };
         let (acceptor, app) = (acceptor.clone(), app.clone());
         tokio::spawn(async move {
-            // A handshake that stalls is dropped after 10 s.
-            let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else {
-                return;
-            };
-            let svc = app.map_request(move |mut r: hyper::Request<hyper::body::Incoming>| {
+            let svc = TowerToHyperService::new(app.map_request(move |mut r: hyper::Request<hyper::body::Incoming>| {
                 r.extensions_mut().insert(ConnectInfo(peer));
                 r
-            });
-            let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(tls), TowerToHyperService::new(svc)).await;
+            }));
+            let mut http = hyper::server::conn::http1::Builder::new();
+            http.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(30));
+            match acceptor {
+                None => {
+                    let _ = http.serve_connection(TokioIo::new(tcp), svc).await;
+                }
+                Some(acceptor) => {
+                    // A handshake that stalls is dropped after 10 s.
+                    let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else {
+                        return;
+                    };
+                    let _ = http.serve_connection(TokioIo::new(tls), svc).await;
+                }
+            }
         });
+    }
+}
+
+/// The client a trusted proxy forwarded for: the last X-Forwarded-For entry, the one that proxy added.
+/// Earlier entries come from the client and are not believed.
+fn forwarded_client(trusted: &[std::net::IpAddr], peer: std::net::IpAddr, headers: &axum::http::HeaderMap) -> Option<std::net::IpAddr> {
+    if !trusted.contains(&peer) {
+        return None;
+    }
+    let last = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).next_back()?;
+    last.trim().parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_trusted_proxy_names_the_client() {
+        let proxy: std::net::IpAddr = "10.0.0.2".parse().unwrap();
+        let mut h = axum::http::HeaderMap::new();
+        h.append("x-forwarded-for", "1.1.1.1, 203.0.113.7".parse().unwrap());
+        assert_eq!(forwarded_client(&[proxy], proxy, &h), Some("203.0.113.7".parse().unwrap()));
+        assert_eq!(forwarded_client(&[], proxy, &h), None);
+        assert_eq!(forwarded_client(&[proxy], "10.0.0.3".parse().unwrap(), &h), None);
+        h.append("x-forwarded-for", "2001:db8::1".parse().unwrap());
+        assert_eq!(forwarded_client(&[proxy], proxy, &h), Some("2001:db8::1".parse().unwrap()));
+        h.insert("x-forwarded-for", "garbage".parse().unwrap());
+        assert_eq!(forwarded_client(&[proxy], proxy, &h), None);
     }
 }

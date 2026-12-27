@@ -865,6 +865,7 @@ paths:
     post:
       tags: [distribution]
       summary: Register (or update) this instance; idempotent on `instance_id`
+      description: A new instance is refused with 409 `instance_limit` once the environment has the server's `--max-instances` live instances (default 10,000). Labels and `app_version` may not contain control characters.
       security: [{ consumerToken: [] }]
       requestBody:
         required: true
@@ -885,6 +886,8 @@ paths:
             application/json:
               schema: { type: object, properties: { consumer_id: { type: integer }, application: { type: string }, environment: { type: string } } }
         "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /dist/v1/desired:
     get:
       tags: [distribution]

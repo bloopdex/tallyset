@@ -1,6 +1,6 @@
 # Tallyset server and dashboard. Run as an unprivileged user on a distroless base; data in /data.
 #
-#   docker run -v tallyset:/data -e TALLYSET_PASSWORD -i ghcr.io/bloopdex/tallyset admin bootstrap
+#   docker run --rm -i -v tallyset:/data ghcr.io/bloopdex/tallyset admin bootstrap   (password on standard input)
 #   docker run -v tallyset:/data -p 8470:8470 -v ./tls:/tls:ro \
 #     -e TALLYSET_TLS_CERT=/tls/cert.pem -e TALLYSET_TLS_KEY=/tls/key.pem ghcr.io/bloopdex/tallyset
 #

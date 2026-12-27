@@ -282,7 +282,7 @@ async fn login(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<Socket
         let dummy = DUMMY.get_or_init(|| auth::hash_password("timing-equaliser-not-a-password"));
         auth::verify_password(&password, hash.as_deref().unwrap_or(dummy))
     })
-    .await;
+    .await?;
     let res = st
         .db
         .write(move |c| -> ApiResult<Option<(String, Value)>> {
@@ -367,7 +367,7 @@ async fn change_password(State(st): State<AppState>, user: User, Json(b): Json<P
     let id = user.id;
     let old: String = st.db.call(move |c| c.query_row("SELECT password_hash FROM users WHERE id = ?1", [id], |r| r.get(0))).await?;
     let (ok, new, check) = (b.current, b.new, old.clone());
-    let (ok, new) = auth::off_lock(move || (auth::verify_password(&ok, &check), auth::hash_password(&new))).await;
+    let (ok, new) = auth::off_lock(move || (auth::verify_password(&ok, &check), auth::hash_password(&new))).await?;
     if !ok {
         return Err(ApiError::forbidden("the current password is wrong"));
     }
@@ -399,7 +399,7 @@ async fn create_user(State(st): State<AppState>, user: User, Json(b): Json<NewUs
     check_slug(&b.username)?;
     auth::check_password(&b.password)?;
     let password = b.password.clone();
-    let hash = auth::off_lock(move || auth::hash_password(&password)).await;
+    let hash = auth::off_lock(move || auth::hash_password(&password)).await?;
     st.db
         .write(move |c| -> ApiResult<()> {
             let exists: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE username = ?1)", [&b.username], |r| r.get(0))?;
@@ -453,7 +453,7 @@ async fn update_user(
         return Err(ApiError::conflict("self_lockout", "administrators cannot disable or demote themselves"));
     }
     let new_hash = match b.password.clone() {
-        Some(p) => Some(auth::off_lock(move || auth::hash_password(&p)).await),
+        Some(p) => Some(auth::off_lock(move || auth::hash_password(&p)).await?),
         None => None,
     };
     st.db
@@ -473,8 +473,10 @@ async fn update_user(
                 c.execute("UPDATE users SET is_admin = ?1 WHERE id = ?2", params![a, id])?;
             }
             if let Some(h) = &new_hash {
+                // A reset is a recovery: whatever the old password let someone create goes too.
                 c.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![h, id])?;
                 c.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+                c.execute("UPDATE tokens SET revoked_at = ?1 WHERE user_id = ?2 AND revoked_at IS NULL", params![now(), id])?;
             }
             audit(
                 c,
@@ -545,8 +547,9 @@ async fn create_api_token(State(st): State<AppState>, user: User, Json(b): Json<
         .db
         .write(move |c| -> ApiResult<i64> {
             c.execute(
-                "INSERT INTO tokens (kind, name, hash, prefix, user_id, created_by, created_at, expires_at) VALUES ('api', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![b.name, hash, prefix, user.id, user.actor(), now(), expires],
+                "INSERT INTO tokens (kind, name, hash, prefix, user_id, created_by, created_at, expires_at, parent_id)
+                 VALUES ('api', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![b.name, hash, prefix, user.id, user.actor(), now(), expires, user.token_id],
             )?;
             let id = c.last_insert_rowid();
             audit(c, &user.actor(), "token.created", None, &format!("api-token:{id}"), json!({"name": b.name, "expires_at": expires}))?;
@@ -566,7 +569,12 @@ async fn revoke_api_token(State(st): State<AppState>, user: User, Path(id): Path
             if owner != user.id && !user.is_admin {
                 return Err(ApiError::not_found("token"));
             }
-            c.execute("UPDATE tokens SET revoked_at = COALESCE(revoked_at, ?1) WHERE id = ?2", params![now(), id])?;
+            // With every token it made, and theirs: a leaked token's successors go with it.
+            c.execute(
+                "WITH RECURSIVE made(id) AS (SELECT ?2 UNION SELECT t.id FROM tokens t JOIN made ON t.parent_id = made.id)
+                 UPDATE tokens SET revoked_at = COALESCE(revoked_at, ?1) WHERE id IN (SELECT id FROM made)",
+                params![now(), id],
+            )?;
             audit(c, &user.actor(), "token.revoked", None, &format!("api-token:{id}"), json!({}))?;
             Ok(())
         })
@@ -730,6 +738,9 @@ struct NewEnv {
 
 async fn create_env(State(st): State<AppState>, user: User, Path(p): Path<String>, Json(b): Json<NewEnv>) -> ApiResult<StatusCode> {
     check_slug(&b.slug)?;
+    if let Some(name) = &b.name {
+        check_text("name", name, 100)?;
+    }
     st.db
         .write(move |c| -> ApiResult<()> {
             let (pid, _) = project_as(c, &user, &p, Role::Owner)?;
@@ -789,6 +800,9 @@ struct NewApp {
 
 async fn create_app(State(st): State<AppState>, user: User, Path(p): Path<String>, Json(b): Json<NewApp>) -> ApiResult<StatusCode> {
     check_slug(&b.slug)?;
+    if let Some(name) = &b.name {
+        check_text("name", name, 100)?;
+    }
     st.db
         .write(move |c| -> ApiResult<()> {
             let (pid, _) = project_as(c, &user, &p, Role::Maintainer)?;
@@ -1719,6 +1733,10 @@ async fn create_consumer_token(
         .db
         .write(move |c| -> ApiResult<i64> {
             let s = scope(c, &user, &p, &a, &e, Role::Maintainer)?;
+            // A consumer token reads the environment's documents and reports for its fleet.
+            if s.protected && s.role < Role::Approver {
+                return Err(ApiError::forbidden("consumer tokens for a protected environment need the approver role"));
+            }
             c.execute(
                 "INSERT INTO tokens (kind, name, hash, prefix, application_id, environment_id, created_by, created_at, expires_at)
                  VALUES ('consumer', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -1764,15 +1782,21 @@ async fn list_consumer_tokens(
 async fn revoke_consumer_token(State(st): State<AppState>, user: User, Path((p, id)): Path<(String, i64)>) -> ApiResult<StatusCode> {
     st.db
         .write(move |c| -> ApiResult<()> {
-            let (pid, _) = project_as(c, &user, &p, Role::Maintainer)?;
-            let n = c.execute(
-                "UPDATE tokens SET revoked_at = COALESCE(revoked_at, ?1) WHERE id = ?2 AND kind = 'consumer'
-                 AND application_id IN (SELECT id FROM applications WHERE project_id = ?3)",
-                params![now(), id, pid],
-            )?;
-            if n == 0 {
-                return Err(ApiError::not_found("token"));
+            let (pid, role) = project_as(c, &user, &p, Role::Maintainer)?;
+            let protected: bool = c
+                .query_row(
+                    "SELECT e.protected FROM tokens t JOIN environments e ON e.id = t.environment_id
+                     WHERE t.id = ?1 AND t.kind = 'consumer' AND e.project_id = ?2",
+                    params![id, pid],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| ApiError::not_found("token"))?;
+            // Revoking a protected environment's token cuts its fleet off: as weighty as publishing there.
+            if protected && role < Role::Approver {
+                return Err(ApiError::forbidden("revoking a token of a protected environment needs the approver role"));
             }
+            c.execute("UPDATE tokens SET revoked_at = COALESCE(revoked_at, ?1) WHERE id = ?2", params![now(), id])?;
             audit(c, &user.actor(), "consumer_token.revoked", Some(pid), &format!("token:{id}"), json!({}))?;
             Ok(())
         })

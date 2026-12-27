@@ -28,13 +28,17 @@ One binary: the server, offline administration, and a client for the control pla
 
 ```sh
 tallyset serve [--data DIR] [--listen ADDR] [--tls-cert PEM --tls-key PEM] [--web DIR] [--allow-plaintext]
-               [--stale-after SECS] [--rate-limit N]
+               [--stale-after SECS] [--rate-limit N] [--trusted-proxy IP]... [--max-instances N]
 tallyset admin bootstrap [--data DIR] [--username admin]     # password from TALLYSET_PASSWORD or stdin
 tallyset admin token --username NAME [--name NAME] [--data DIR]
 tallyset admin backup --to FILE [--data DIR]          # verifies the copy it wrote
 tallyset admin restore --from FILE [--data DIR]       # server stopped; see operations.md
 tallyset doctor [-p P -a A] [--data DIR]              # diagnose this machine, the server and the fleet
 ```
+
+`--trusted-proxy`: see [operations](operations.md#behind-a-reverse-proxy). `--max-instances` (default
+10,000): live instances one application may have in one environment; registering more answers 409
+`instance_limit`, so a leaked consumer token cannot flood the database.
 
 ## Client
 

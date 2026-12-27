@@ -316,6 +316,15 @@ fn access_control_across_projects_and_roles() {
     assert_eq!(publish(&mae, "development", 2), 201);
     assert_eq!(publish(&mae, "production", 3), 403, "production is protected");
     assert_eq!(publish(&ann, "production", 4), 201);
+    // A protected environment's consumer tokens are the approver's to mint and to revoke.
+    let mint = |t: &str, env: &str| s.post(&format!("/api/v1/projects/p/apps/web/envs/{env}/tokens"), t, json!({"name": "fleet"}));
+    assert_eq!(mint(&mae, "development").status, 201);
+    assert_eq!(mint(&mae, "production").status, 403);
+    let prod = mint(&ann, "production");
+    assert_eq!(prod.status, 201, "{}", prod.text);
+    let revoke = |t: &str| s.req("DELETE", &format!("/api/v1/projects/p/consumer-tokens/{}", prod.body["id"]), Some(t), None).status;
+    assert_eq!(revoke(&mae), 403);
+    assert_eq!(revoke(&ann), 204);
     // No membership reads as absence, not denial.
     assert_eq!(s.get("/api/v1/projects/other", &vic).status, 404);
     assert_eq!(s.get("/api/v1/projects/nope", &vic).status, 404);
@@ -411,6 +420,51 @@ fn a_token_cannot_create_a_longer_lived_token() {
     let expiry = |name: &str| list.body["tokens"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap()["expires_at"].clone();
     assert!(expiry("ci").is_string());
     assert_eq!(expiry("forever"), expiry("ci"));
+    // Revoking a leaked token revokes what it made, and what that made.
+    let child = child.body["token"].as_str().unwrap().to_string();
+    let grandchild = s.post("/api/v1/tokens", &child, json!({"name": "hidden"}));
+    let grandchild = grandchild.body["token"].as_str().unwrap().to_string();
+    let id = list.body["tokens"].as_array().unwrap().iter().find(|t| t["name"] == "ci").unwrap()["id"].clone();
+    assert_eq!(s.req("DELETE", &format!("/api/v1/tokens/{id}"), Some(&s.admin), None).status, 204);
+    assert_eq!(s.get("/api/v1/tokens", &child).status, 401);
+    assert_eq!(s.get("/api/v1/tokens", &grandchild).status, 401);
+    assert_eq!(s.get("/api/v1/tokens", &s.admin).status, 200, "the admin's own token is not in that line");
+}
+
+#[test]
+fn a_password_reset_ends_everything_the_old_password_opened() {
+    let s = Server::start();
+    assert_eq!(s.post("/api/v1/users", &s.admin, json!({"username": "bob", "password": PASSWORD})).status, 201);
+    let bob = s.token_for("bob");
+    assert_eq!(s.get("/api/v1/projects", &bob).status, 200);
+    let reset = s.req("PATCH", "/api/v1/users/bob", Some(&s.admin), Some(json!({"password": "a brand new password"})));
+    assert_eq!(reset.status, 204, "{}", reset.text);
+    assert_eq!(s.get("/api/v1/projects", &bob).status, 401);
+}
+
+#[test]
+fn a_consumer_token_cannot_flood_an_environment_with_instances() {
+    let s = Server::start_with(tallyset_server::Settings { max_instances: 2, ..Default::default() });
+    let tok = s.fixture("development");
+    s.register(&tok, "a");
+    s.register(&tok, "b");
+    let third = s.post("/dist/v1/register", &tok, json!({"instance_id": "c"}));
+    assert_eq!((third.status, third.body["error"]["code"].as_str()), (409, Some("instance_limit")), "{}", third.text);
+    s.register(&tok, "a"); // a known instance comes back as usual
+    // Text that reaches operators' terminals carries no escape sequences.
+    let bad = s.post("/dist/v1/register", &tok, json!({"instance_id": "a", "labels": {"zone": "\u{1b}[2J"}}));
+    assert_eq!(bad.status, 422, "{}", bad.text);
+    assert_eq!(s.publish("development", json!({"port": 8080}), Some(0)).status, 201);
+    let d = s.desired(&tok, "a", None, 0).body;
+    let r = s.post(
+        "/dist/v1/report",
+        &tok,
+        json!({"instance_id": "a", "version_id": d["version_id"], "content_hash": d["content_hash"], "state": "failed", "reason": "boom\u{1b}[31m\nline two"}),
+    );
+    assert_eq!(r.status, 200, "{}", r.text);
+    let list = s.consumers("development");
+    let a = list["consumers"].as_array().unwrap().iter().find(|c| c["instance_id"] == "a").unwrap().clone();
+    assert_eq!(a["head_reason"], "boom[31m\nline two", "{a}");
 }
 
 #[test]

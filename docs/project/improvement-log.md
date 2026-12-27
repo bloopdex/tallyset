@@ -4,6 +4,35 @@ After each milestone the work is reviewed: by a fresh reviewer who did not write
 the measurements, and against the mandate. Each finding is fixed before the release or deferred
 with a reason. Newest first.
 
+## v4.0.0: Hardening (2026-12-27)
+
+**How it was reviewed**
+- An independent security review of the whole server: authorization on every route, sessions,
+  CSRF, tokens, SQL construction, rollouts, retention, audit export, backup and restore,
+  serving, the image, and the dashboard's rendering of server data. The reviewer read the code and
+  had not written it.
+- Hostile-input and property tests, a corpus, and coverage-guided fuzzing of every parser and of
+  the schema code.
+- Upgrades from every earlier release's binary, the container image, and every dashboard page in
+  both color schemes against WCAG 2.1 AA.
+
+| # | Finding | Source | Outcome |
+|---|---|---|---|
+| 1 | Password hashing had no limit on how many ran at once. Each takes about 19 MiB, so a burst of logins (allowed by the rate limit from a few addresses) could exhaust a small host's memory without an account. | Security review (medium) | **Fixed.** At most two hashes per CPU at a time; a request that waits more than five seconds gets 429. |
+| 2 | Behind a reverse proxy, the login limits saw the proxy's address for everyone: ten wrong passwords for `admin` from anywhere locked every administrator out of the dashboard. | Security review (medium) | **Fixed.** `--trusted-proxy IP`: from those addresses, the last `X-Forwarded-For` entry is the client, for rate limits, login limits and logs. Unit test `only_a_trusted_proxy_names_the_client`; operations guide updated. |
+| 3 | A consumer token could register any number of invented instances: a database flood, slow dashboards, and skewed rollout health. | Security review (medium) | **Fixed** for the flood: `--max-instances` (default 10,000 live instances per environment), 409 `instance_limit`. Test: `a_consumer_token_cannot_flood_an_environment_with_instances`. **Accepted and documented** for rollout health: reports are believed, so consumer tokens for a protected environment are now minted and revoked by approvers only (#9). |
+| 4 | Neither listener limited how long a client may take to send headers, or how long an idle keep-alive connection may stay open: slow clients could hold connections for ever. | Security review (medium) | **Fixed.** One connection loop for plain HTTP and TLS, with a 30-second header timeout that also closes idle connections. Long polls are unaffected. |
+| 5 | Recovering an account (an administrator's password reset, or `admin bootstrap` on an existing user) left the API tokens made with the old password working. A token could also make tokens that survived its revocation. | Security review (low) | **Fixed.** Recovery revokes the user's API tokens. Tokens record the token that made them, and revoking a token revokes everything it made. Tests: `a_password_reset_ends_everything_the_old_password_opened`, `a_token_cannot_create_a_longer_lived_token`. Changing your own password keeps your tokens, as before (automation keeps working); revoke them in Tokens after a suspected compromise. |
+| 6 | Diffs found secret fields only through `properties` and `items`. A secret field marked inside `$ref`, `allOf` or `additionalProperties` showed its reference in version diffs and promotion previews. | Security review (low) | **Fixed.** Diffs also hide any `secret://` string wherever it sits. Unit test in `diff.rs`. |
+| 7 | Text from instances (reasons, labels, application versions) and environment and application names could carry terminal escape sequences to an operator's CLI. | Security review (low) | **Fixed.** Control characters refused in labels, versions and names, removed from reasons (keeping line breaks and tabs), and never printed by the CLI. Same test as #3. |
+| 8 | Approval by someone else constrains rollouts, but an approver can publish to a protected environment directly. | Security review (low) | **Accepted and documented** (security model, "Not covered"). The approver role is the trust boundary. |
+| 9 | Maintainers could mint and revoke consumer tokens for protected environments, where they cannot publish. | Security review (low) | **Fixed.** Approver role needed for both. Asserted in `access_control_across_projects_and_roles`. |
+| 10 | Restore checked a backup's integrity and schema version but not its triggers: a backup with them dropped would restore history that is no longer append-only. | Security review (low) | **Fixed.** Every history trigger must be present exactly as the migrations created it. Test: `a_backup_without_its_history_triggers_is_refused`. |
+| 11 | Backups were created with the default file mode, often readable by every user on Unix; they hold password and token hashes. | Security review (low) | **Fixed.** Mode 0600. |
+| 12 | Informational: the Dockerfile's bootstrap example kept the password in a stopped container's environment; no HSTS when serving TLS directly; owners can tell which usernames exist when adding members; the rate limiter scans its map past 100,000 keys. | Security review | **Fixed** the first two (`--rm -i` with the password on standard input; `Strict-Transport-Security` when Tallyset terminates TLS). **Accepted** the last two: adding members is an owner action, and the scan needs 100,000 live source addresses. |
+| 13 | Every dashboard page was checked against WCAG 2.1 AA in the light scheme only. | Mandate audit | **Fixed.** `yz-accessibility.spec.ts` checks every page in both schemes with the data in place. No violations found. |
+| 14 | There was no proof that data written by an earlier release still opens. | Mandate audit | **Fixed.** `scripts/upgrade-test.sh` in CI: 1.0.0, 2.0.0 and 3.0.0 binaries write data, the new one opens it and uses it. |
+
 ## v3.0.0: Progressive delivery (2026-12-27)
 
 **How it was reviewed**

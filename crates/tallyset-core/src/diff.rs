@@ -62,18 +62,29 @@ fn walk(a: &Value, b: &Value, ptr: String, out: &mut Vec<Change>) {
     }
 }
 
-/// Replace values at or under the given pointers with a marker (defense in depth for secret fields).
+/// Hide secret references in a diff (defense in depth): values at or under the given pointers, and
+/// any string that is a `secret://` reference wherever it sits, so a schema that marks secrets in a
+/// place the pointer walk does not follow (`$ref`, `allOf`, `additionalProperties`) still masks them.
 pub fn mask(changes: &mut [Change], pointers: &[String]) {
     let hidden = Value::String("<secret reference>".into());
     for c in changes {
-        if pointers.iter().any(|p| c.pointer == *p || c.pointer.starts_with(&format!("{p}/"))) {
-            if c.before.is_some() {
-                c.before = Some(hidden.clone());
-            }
-            if c.after.is_some() {
-                c.after = Some(hidden.clone());
+        let marked = pointers.iter().any(|p| c.pointer == *p || c.pointer.starts_with(&format!("{p}/")));
+        for v in [&mut c.before, &mut c.after].into_iter().flatten() {
+            if marked {
+                *v = hidden.clone();
+            } else {
+                hide_references(v, &hidden);
             }
         }
+    }
+}
+
+fn hide_references(v: &mut Value, hidden: &Value) {
+    match v {
+        Value::String(s) if s.starts_with("secret://") => *v = hidden.clone(),
+        Value::Array(items) => items.iter_mut().for_each(|i| hide_references(i, hidden)),
+        Value::Object(m) => m.values_mut().for_each(|i| hide_references(i, hidden)),
+        _ => {}
     }
 }
 
@@ -107,5 +118,12 @@ mod tests {
         assert_eq!(d[0].pointer, "/a~1b/p");
         mask(&mut d, &["/a~1b".to_string()]);
         assert_eq!(d[0].after, Some(json!("<secret reference>")));
+        // Unmarked, but a reference all the same; other values stay visible.
+        let mut d = diff(&json!({"x": {"k": 1}}), &json!({"x": {"k": 2, "db": ["secret://vault/db"]}}));
+        mask(&mut d, &[]);
+        assert_eq!(d[0].after, Some(json!(["<secret reference>"])));
+        let mut d = diff(&json!({"x": 1}), &json!({"x": 2}));
+        mask(&mut d, &[]);
+        assert_eq!(d[0].after, Some(json!(2)));
     }
 }

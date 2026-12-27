@@ -98,6 +98,8 @@ pub struct User {
     pub via_session: bool,
     /// Expiry of the API token that authenticated this request, if it has one.
     pub token_expires_at: Option<String>,
+    /// The API token that authenticated this request, if one did.
+    pub token_id: Option<i64>,
 }
 
 impl User {
@@ -178,7 +180,7 @@ fn token_row(c: &Connection, kind: &str, token: &str) -> rusqlite::Result<Option
 
 fn active_user(c: &Connection, id: i64, via_session: bool) -> rusqlite::Result<Option<User>> {
     c.query_row("SELECT id, username, is_admin FROM users WHERE id = ?1 AND disabled = 0", [id], |r| {
-        Ok(User { id: r.get(0)?, username: r.get(1)?, is_admin: r.get(2)?, via_session, token_expires_at: None })
+        Ok(User { id: r.get(0)?, username: r.get(1)?, is_admin: r.get(2)?, via_session, token_expires_at: None, token_id: None })
     })
     .optional()
 }
@@ -194,9 +196,9 @@ impl FromRequestParts<AppState> for User {
             return state
                 .db
                 .call(move |c| -> ApiResult<User> {
-                    let (_, user_id, _, _, expires_at) = token_row(c, "api", &token)?.ok_or_else(ApiError::unauthorized)?;
+                    let (token_id, user_id, _, _, expires_at) = token_row(c, "api", &token)?.ok_or_else(ApiError::unauthorized)?;
                     let user = active_user(c, user_id.unwrap_or_default(), false)?.ok_or_else(ApiError::unauthorized)?;
-                    Ok(User { token_expires_at: expires_at, ..user })
+                    Ok(User { token_expires_at: expires_at, token_id: Some(token_id), ..user })
                 })
                 .await;
         }
@@ -250,8 +252,15 @@ pub fn constant_eq(a: &str, b: &str) -> bool {
 }
 
 /// Run CPU-heavy work (Argon2) on the blocking pool, never while holding the database lock.
-pub async fn off_lock<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    tokio::task::spawn_blocking(f).await.expect("hashing task panicked")
+/// At most two hashes per CPU at once (each takes about 19 MiB); a caller that waits more than five
+/// seconds for a turn gets 429, so a burst of logins cannot exhaust memory.
+pub async fn off_lock<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> ApiResult<T> {
+    static SLOTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    let slots = SLOTS.get_or_init(|| tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get() * 2)));
+    let Ok(Ok(_permit)) = tokio::time::timeout(std::time::Duration::from_secs(5), slots.acquire()).await else {
+        return Err(ApiError::too_many());
+    };
+    Ok(tokio::task::spawn_blocking(f).await.expect("hashing task panicked"))
 }
 
 #[cfg(test)]

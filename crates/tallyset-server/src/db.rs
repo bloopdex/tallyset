@@ -137,6 +137,13 @@ impl Db {
             return Err(DbError(format!("{} already exists; refusing to overwrite it", dest.display())));
         }
         self.with(|c| c.execute("VACUUM INTO ?1", [dest.to_string_lossy()]))?;
+        // It holds password and token hashes: readable by the owner only, whatever the umask.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| DbError(format!("cannot restrict {}: {e}", dest.display())))?;
+        }
         verify(dest)
     }
 }
@@ -164,6 +171,19 @@ pub fn verify(file: &Path) -> Result<Summary, DbError> {
     let schema_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if !(1..=SCHEMA_VERSION).contains(&schema_version) {
         return Err(DbError(format!("{} is at schema {schema_version}; this binary supports 1 to {SCHEMA_VERSION}", file.display())));
+    }
+    // History stays append-only only while its triggers do: every one the migrations created must be
+    // there, exactly as they wrote it.
+    let sql = MIGRATIONS[..schema_version as usize].concat();
+    let triggers: Vec<(String, String)> = c
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let expected = sql.split("CREATE TRIGGER ").skip(1).filter_map(|s| s.split_whitespace().next());
+    for name in expected {
+        if !triggers.iter().any(|(n, body)| n == name && sql.contains(body.as_str())) {
+            return Err(DbError(format!("{}: trigger {name} is missing or altered; history would not be protected", file.display())));
+        }
     }
     let count = |t: &str| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0));
     Ok(Summary {
@@ -430,5 +450,25 @@ mod tests {
         assert_eq!(projects(&Db::open(&data).unwrap()), ["before"]);
         let aside = aside.unwrap();
         assert_eq!(verify(&aside).unwrap().projects, 2, "the replaced database is kept");
+    }
+
+    #[test]
+    fn a_backup_without_its_history_triggers_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("data")).unwrap();
+        for (name, tamper) in [
+            ("dropped", "DROP TRIGGER versions_immutable_u"),
+            (
+                "neutered",
+                "DROP TRIGGER audit_events_immutable_d; CREATE TRIGGER audit_events_immutable_d BEFORE DELETE ON audit_events BEGIN SELECT 1; END",
+            ),
+        ] {
+            let file = dir.path().join(format!("{name}.db"));
+            db.backup_to(&file).unwrap();
+            Connection::open(&file).unwrap().execute_batch(tamper).unwrap();
+            let err = verify(&file).unwrap_err().0;
+            assert!(err.contains("missing or altered"), "{name}: {err}");
+            assert!(restore(&dir.path().join("data"), &file).is_err());
+        }
     }
 }

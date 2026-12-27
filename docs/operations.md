@@ -71,11 +71,15 @@ location / {
     proxy_pass http://127.0.0.1:8470;
     proxy_read_timeout 90s;
     proxy_buffering off;
+    proxy_set_header X-Forwarded-For $remote_addr;
 }
 ```
 
-The rate limit sees the proxy's address for every client; raise `--rate-limit` or set it to 0 and
-limit at the proxy instead.
+Pass `--trusted-proxy 127.0.0.1` (the proxy's address as Tallyset sees it; repeatable) and have the
+proxy set `X-Forwarded-For` (`proxy_set_header X-Forwarded-For $remote_addr;`). The rate limits,
+the login limits and the logs then see each client. Without it they see the proxy for everyone:
+ten wrong passwords for `admin` from anywhere would lock every administrator out of the dashboard
+for five minutes. Only the last address in the header is believed, the one the proxy added.
 
 ## Logs, health, metrics
 

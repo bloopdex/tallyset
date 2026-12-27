@@ -15,3 +15,6 @@ DROP TRIGGER adoption_events_immutable_d;
 CREATE TRIGGER adoption_events_immutable_d BEFORE DELETE ON adoption_events
     WHEN OLD.at >= (SELECT COALESCE(MAX(cutoff), '') FROM retention_runs)
     BEGIN SELECT RAISE(ABORT, 'adoption history is append-only'); END;
+
+-- An API token made with another token records it, so revoking a token revokes what it made.
+ALTER TABLE tokens ADD COLUMN parent_id INTEGER REFERENCES tokens(id);
