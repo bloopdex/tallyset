@@ -97,6 +97,21 @@ last-used time and the consumer's last-seen time), each a synced commit:
 Both writes now happen only when the stored time is older than a minute (token) or five seconds
 (consumer). Staleness is measured in minutes, so the precision lost does not matter.
 
+## Performance targets
+
+Each release is measured against these targets before it is tagged (the command above, N = 500,
+release build). They are not enforced in CI: shared CI runners vary too much for a latency gate to
+mean anything. A release that misses one says so in its notes.
+
+| Measure | Target | v3.0.0 |
+|---|---|---|
+| Publish, p99 | under 50 ms | 3.3 ms |
+| Publish → delivered to 500 waiting consumers, p99 | under 1 s | 80.2 ms |
+| Adoption reports, throughput | at least 500/s | 769/s |
+| Immediate polls, throughput | at least 2,000/s | 4,697/s |
+| Immediate polls during a rollout, throughput | at least 2,000/s | 4,704/s |
+| Consumer list of 500, p99 | under 100 ms | 8.0 ms |
+
 ## What this means for sizing
 
 - **Long polls are cheap while waiting**: no database work until a publish wakes them. A fleet of

@@ -25,7 +25,13 @@ The web end-to-end tests and the TypeScript SDK tests start the real `tallyset` 
 | CLI end to end | `crates/tallyset-cli/tests/cli.rs` | The binary: bootstrap, serve, the operator workflow, exit codes, schema check, promotion, doctor, rollouts (start, wait, pause, abort), a second server on one data directory refused, server log contains no secrets. |
 | SDK | `crates/tallyset-sdk/tests/watcher.rs`, `sdk/typescript/test` | Against a real server: apply, confirm, reject, failed health check and revert, secrets, offline start from cache, server restart, a canary rollout rolled back. |
 | Dashboard unit | `web/src/*.test.tsx` | Components (Vitest, Testing Library). |
-| Dashboard end to end | `web/e2e` | Playwright on Chromium against the real binary: sign-in, publish, conflicts, consumer detail, rollback, rollouts, tokens, keyboard use, and axe WCAG 2.1 AA checks on every page. |
+| Dashboard end to end | `web/e2e` | Playwright on Chromium against the real binary: sign-in, publish, conflicts, consumer detail, rollback, rollouts, tokens, keyboard use, and axe WCAG 2.1 AA checks on every page, in the light and the dark color scheme ([accessibility](accessibility.md)). |
+| Hostile input | `crates/tallyset-core/tests/robustness.rs` | Deep nesting (100,000 levels) in JSON, YAML and TOML, billion-laughs aliases, duplicate keys, oversized and non-UTF-8 input, NaN and overflowing numbers; property tests (random bytes, near-valid documents, random schemas) never panic and round-trip; schemas never fetch remote or local references; backtracking patterns finish in under a second. |
+| Corpus | `crates/tallyset-core/tests/corpus.rs`, `tests/fixtures` | Real-shaped documents in every format against one schema: valid ones pass, each invalid one fails at exactly the pointers its `.expect` file lists, and no message repeats a value. |
+| Fuzzing | `fuzz/` (cargo-fuzz, CI job `fuzz`) | Document parsing (JSON, YAML, TOML) and schema compilation plus validation, two minutes per target on every push; a crash uploads its input. |
+| Upgrade | `scripts/upgrade-test.sh` (CI job `upgrade`) | Each released binary writes data; the new binary opens it and everything is still there and works: versions, consumers, audit, publishing, rollouts, backups. |
+| Container image | `scripts/image-test.sh` (CI job `image`) | The image runs as a non-root user, refuses plain HTTP unless told, serves the dashboard and keeps data across a restart. |
+| Retention | `crates/tallyset-server/tests/retention.rs`, `immutability.rs` | Pruning removes only adoption history older than the cutoff and instances gone since; the database refuses any other delete. |
 
 ## Failure scenarios
 
@@ -51,6 +57,16 @@ The web end-to-end tests and the TypeScript SDK tests start the real `tallyset` 
 | Publishing during a rollout | `pause_resume_advance_abort_and_nothing_else_publishes_meanwhile` |
 | A database from 2.0 upgraded with rollouts | `a_schema_1_database_upgrades_to_rollouts_keeping_its_data` |
 | Two servers on one data directory | `schema_checks_compatibility_and_promotion_through_the_binary` |
+
+| Pruning history still needed | `pruning_removes_old_adoption_history_and_long_gone_instances_only`, `adoption_history_can_only_be_pruned_before_a_recorded_cutoff` |
+| A binary from an older release left the data | `scripts/upgrade-test.sh` |
+
+## Regressions
+
+Every fixed bug gets a test that failed before the fix, named for the behavior rather than the
+bug. The improvement log ([docs/project/improvement-log.md](project/improvement-log.md)) links each
+finding to the change that fixed it. A test is never weakened or skipped to make CI pass; a test
+that is wrong is corrected in its own commit, with the reason.
 
 ## Screenshots
 
